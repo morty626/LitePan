@@ -86,8 +86,10 @@ jobs:
           cid=$(docker run -d --publish 127.0.0.1::5211 "$IMAGE")
           trap 'docker rm -fv "$cid" >/dev/null' EXIT
           address=$(docker port "$cid" 5211/tcp)
-          curl --fail --silent --show-error --retry 25 --retry-delay 1 --retry-connrefused \
-            "http://$address/api/health" | jq -e '.success and .data.status == "ok"'
+          curl --fail --silent --show-error --retry 30 --retry-all-errors --retry-delay 1 \
+            --retry-max-time 60 --connect-timeout 2 --max-time 5 \
+            --output "$RUNNER_TEMP/health.json" "http://$address/api/health"
+          jq -e '.success and .data.status == "ok"' "$RUNNER_TEMP/health.json"
           docker save "$IMAGE" | gzip -1 > "$RUNNER_TEMP/litepan.tar.gz"
           echo "镜像 \`$IMAGE\` 已通过启动检查。下载 artifact，解压后运行 \`docker load -i litepan.tar.gz\`。" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
