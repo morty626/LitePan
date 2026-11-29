@@ -332,6 +332,7 @@ func ParseFilenameStrict(name string) ParsedMedia {
 		return enrichParsedMediaTags(name, ParsedMedia{Title: strings.TrimSpace(stem), Type: "movie"})
 	}
 	explicitTitle, explicitYear, hasExplicitYear := parseExplicitIdentityYear(sanitized)
+	explicitTitle = trailingEpisodeTagRe.ReplaceAllString(explicitTitle, "")
 	if IsAnime(sanitized) {
 		anime := ParseAnimeFilename(sanitized)
 		if anime.Title != "" {
@@ -455,6 +456,12 @@ func ParseDirName(name string) ParsedMedia {
 
 func parseExplicitIdentityYear(name string) (string, *int, bool) {
 	m := identityYearRe.FindStringSubmatch(strings.TrimSpace(name))
+	if m == nil {
+		m = releaseEditionYearRe.FindStringSubmatch(name)
+		if m != nil && (HasExplicitSeasonToken(name) || seasonInfoStart(name) >= 0 || fullEpisodeRe.MatchString(name)) {
+			return "", nil, false
+		}
+	}
 	if len(m) < 3 {
 		return "", nil, false
 	}
@@ -538,7 +545,7 @@ func IsAnime(name string) bool {
 	}
 	for _, re := range []*regexp.Regexp{animeBracketSquareRe, animeBracketCornerRe} {
 		for _, block := range re.FindAllString(raw, -1) {
-			inner := strings.TrimSpace(block[1 : len(block)-1])
+			inner := strings.TrimSpace(strings.Trim(block, "[]【】"))
 			if inner == "" {
 				continue
 			}
@@ -565,7 +572,7 @@ func ParseAnimeFilename(name string) ParsedMedia {
 	var episode *int
 
 	stripBracket := func(block string) string {
-		inner := strings.TrimSpace(block[1 : len(block)-1])
+		inner := strings.TrimSpace(strings.Trim(block, "[]【】"))
 		if inner == "" {
 			return " "
 		}

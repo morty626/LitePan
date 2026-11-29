@@ -229,6 +229,13 @@ func strongTMDBTitleKey(title string) string {
 	}, strings.TrimSpace(title))
 }
 
+// Match the displayed title, original title, or a bilingual release naming both.
+func SameTMDBWorkTitle(query, title, original string) bool {
+	q := strongTMDBTitleKey(query)
+	t, o := strongTMDBTitleKey(title), strongTMDBTitleKey(original)
+	return q != "" && (q == t || q == o || (t != "" && o != "" && t != o && (q == t+o || q == o+t)))
+}
+
 func absInt(v int) int {
 	if v < 0 {
 		return -v

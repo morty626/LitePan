@@ -1,6 +1,8 @@
 package planner
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -50,14 +52,17 @@ func (p *Planner) matchTMDBWithSeasonYear(key groupKey, items []batchEntry, seas
 		groupMediaType = "tv"
 	}
 
-	existingTMDBID := p.findExistingTMDBIDInGroup(items)
+	existingTMDBID, conflict := groupTMDBID(key, items)
+	if conflict {
+		return tmdbMatchResult{}, nil
+	}
 	if existingTMDBID != "" {
 		info, err := p.tmdb.Lookup(p.ctx, existingTMDBID, groupMediaType)
 		if err == nil {
 			raw := rules.RawJSONToMap(info)
 			id, tTitle, tOriginal, tYear := rules.ExtractTMDBDisplayFields(raw, groupMediaType)
 			if id == existingTMDBID {
-				p.log(fmt.Sprintf("[计划] TMDB ID 直查命中: tmdb-%s -> %s (%v)", id, tTitle, tYear))
+				p.log(fmt.Sprintf("[计划] TMDB ID 直查命中: tmdb-%s -> %s", id, tmdbQueryLabel(tTitle, tYear)))
 				p.sleepTMDB()
 				return tmdbMatchResult{
 					tmdbID:       id,
@@ -135,7 +140,8 @@ func (p *Planner) matchTMDBWithSeasonYear(key groupKey, items []batchEntry, seas
 			inferredSeason = season
 			seasonAwareMatched = true
 			chosenYear = nil // 目录年份是季度年份，不是整剧首播年份。
-			p.log(fmt.Sprintf("[计划] TMDB 季度校验匹配: %s | Season %02d (%d) -> tmdb-%v", title, *season, *seasonYear, selected["id"]))
+			id, _, _, _ := rules.ExtractTMDBDisplayFields(selected, groupMediaType)
+			p.log(fmt.Sprintf("[计划] TMDB 季度校验匹配: %s | Season %02d (%d) -> tmdb-%s", title, *season, *seasonYear, id))
 		}
 	}
 
@@ -154,7 +160,8 @@ func (p *Planner) matchTMDBWithSeasonYear(key groupKey, items []batchEntry, seas
 		selected = hit
 		chosenTitle = attempt.Title
 		chosenYear = attempt.Year
-		p.log(fmt.Sprintf("[计划] TMDB %s匹配: %s (%v) -> tmdb-%v", attempt.Source, attempt.Title, attempt.Year, hit["id"]))
+		id, _, _, _ := rules.ExtractTMDBDisplayFields(hit, groupMediaType)
+		p.log(fmt.Sprintf("[计划] TMDB %s匹配: %s -> tmdb-%s", attempt.Source, tmdbQueryLabel(attempt.Title, attempt.Year), id))
 		break
 	}
 
@@ -186,7 +193,7 @@ func (p *Planner) matchTMDBWithSeasonYear(key groupKey, items []batchEntry, seas
 	p.sleepTMDB()
 
 	if selected == nil {
-		p.log(fmt.Sprintf("[计划] TMDB 未找到: %s (%v)", chosenTitle, chosenYear))
+		p.log(fmt.Sprintf("[计划] TMDB 未找到: %s", tmdbQueryLabel(chosenTitle, chosenYear)))
 		return tmdbMatchResult{}, nil
 	}
 
@@ -312,7 +319,7 @@ func (p *Planner) matchTVBySeasonYear(attempts []rules.TMDBMatchAttempt, season,
 			if id == "" || seriesYear != nil && *seriesYear > seasonYear {
 				continue
 			}
-			if !rules.IsTMDBTitleCompatible(query, title, original) {
+			if !rules.SameTMDBWorkTitle(query, title, original) {
 				continue
 			}
 			seasons, err := p.getTVSeasons(id)
@@ -355,9 +362,9 @@ func (p *Planner) tmdbTryMatch(title string, year *int, mediaType string) (map[s
 		return nil, err
 	}
 	maps := rules.RawJSONListToMaps(results)
-	selected := rules.PickTMDBSearchMatchForYear(maps, year, mediaType, title)
-	if selected != nil {
-		return selected, nil
+	selected, err := p.confirmSearchResult(maps, title, year, mediaType)
+	if err != nil || selected != nil {
+		return selected, err
 	}
 	if year != nil {
 		resultsNoYear, err := p.tmdb.Search(p.ctx, title, nil, mediaType)
@@ -365,10 +372,69 @@ func (p *Planner) tmdbTryMatch(title string, year *int, mediaType string) (map[s
 			return nil, err
 		}
 		mapsNoYear := rules.RawJSONListToMaps(resultsNoYear)
-		if selected2 := rules.PickTMDBSearchMatchForYear(mapsNoYear, year, mediaType, title); selected2 != nil {
-			return selected2, nil
+		return p.confirmSearchResult(mapsNoYear, title, year, mediaType)
+	}
+	return nil, nil
+}
+
+func tmdbQueryLabel(title string, year *int) string {
+	if year == nil {
+		return title
+	}
+	return fmt.Sprintf("%s (%d)", title, *year)
+}
+
+func (p *Planner) confirmSearchResult(results []map[string]any, query string, year *int, mediaType string) (map[string]any, error) {
+	var exact, candidate map[string]any
+	var exactID, candidateID string
+	multiple := false
+	for _, item := range results {
+		id, title, original, y := rules.ExtractTMDBDisplayFields(item, mediaType)
+		if id == "" || (year != nil && (y == nil || *year != *y)) {
+			continue
 		}
+		if candidateID != "" && candidateID != id {
+			multiple = true
+		}
+		candidate, candidateID = item, id
+		if rules.SameTMDBWorkTitle(query, title, original) {
+			if exactID != "" && exactID != id {
+				return nil, nil
+			}
+			exact, exactID = item, id
+		}
+	}
+	if exact != nil || year == nil || candidate == nil || multiple {
+		return exact, nil
+	}
+	// Search can return an unrelated title in the same year. Require a real alias.
+	client, ok := p.tmdb.(interface {
+		LookupWithAppend(context.Context, string, string, ...string) (json.RawMessage, error)
+	})
+	if !ok {
 		return nil, nil
+	}
+	raw, err := client.LookupWithAppend(p.ctx, candidateID, mediaType, "alternative_titles")
+	if err != nil {
+		return nil, err
+	}
+	var detail struct {
+		ID      json.Number `json:"id"`
+		Aliases struct {
+			Titles  []struct{ Title string } `json:"titles"`
+			Results []struct{ Title string } `json:"results"`
+		} `json:"alternative_titles"`
+	}
+	if err := json.Unmarshal(raw, &detail); err != nil {
+		return nil, err
+	}
+	if detail.ID.String() != candidateID {
+		return nil, nil
+	}
+	for _, alias := range append(detail.Aliases.Titles, detail.Aliases.Results...) {
+		if rules.SameTMDBWorkTitle(query, alias.Title, "") {
+			return candidate, nil
+		}
 	}
 	return nil, nil
 }

@@ -17,6 +17,7 @@ import (
 	"litepan/internal/driver"
 	"litepan/internal/file"
 	"litepan/internal/mediaorganize/classification"
+	"litepan/internal/mediaorganize/moplan"
 	"litepan/internal/mediaorganize/rules"
 	"litepan/internal/mediaorganize/tmdb"
 	"litepan/internal/settings"
@@ -295,6 +296,9 @@ func (s *Service) ApplyTask(ctx context.Context, taskID string) (map[string]any,
 	}
 	if rules.SettingBool(cfg["use_tmdb"], false) && !plan.RequiresTMDBMatch {
 		return nil, domain.Errorf(domain.CodeValidation, "当前计划未经 TMDB 强制匹配，请重新生成计划")
+	}
+	if plan.PolicyVersion != moplan.CurrentPolicyVersion {
+		return nil, domain.Errorf(domain.CodeValidation, "整理规则已更新，请重新生成计划")
 	}
 
 	s.discardStop(taskID)
@@ -947,7 +951,7 @@ func isNormalSkip(errText, reason string) bool {
 	}
 	text = strings.TrimSpace(text)
 	// 限定原因格式，避免冲突文件名含“已整理”等字样时被误判。
-	return text == "已整理" || text == "已是目标名" ||
+	return text == rules.ReleaseAdvertisementSkip || text == "已整理" || text == "已是目标名" ||
 		text == "目标已存在同名（未开启覆盖）" || text == "执行期间目标已存在同名" ||
 		strings.HasPrefix(text, "已并入「") ||
 		(strings.HasPrefix(text, "已合并到「") &&

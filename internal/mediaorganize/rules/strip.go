@@ -48,6 +48,16 @@ func StripReleaseSitePrefix(name string) string {
 	return raw
 }
 
+const ReleaseAdvertisementSkip = "发行站广告文件"
+
+// 只排除整个文件名由推广标签组成的附件，带发布站前缀的正片仍参与整理。
+func IsReleaseAdvertisement(name string) bool {
+	stem, _ := splitStemExt(name)
+	return releaseAdvertisementRe.MatchString(stem)
+}
+
+var releaseAdvertisementRe = regexp.MustCompile(`(?i)^\s*(?:[【\[][^】\]]*(?:请访问|请关注|https?://|www\.)[^】\]]*[】\]][\s._-]*)+$`)
+
 // StripChineseBracketTags 剥掉含中文关键词的方括号标签，保留纯数字/字母方括号。
 func StripChineseBracketTags(name string) string {
 	if name == "" {

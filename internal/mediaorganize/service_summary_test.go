@@ -55,6 +55,7 @@ func TestSkipClassification(t *testing.T) {
 		normal bool
 	}{
 		{"已整理", true}, {"已是目标名", true}, {"已并入「作品」", true},
+		{"发行站广告文件", true},
 		{"已合并到「作品」；源目录内文件将自动搬入该目录", true},
 		{"已合并到「作品」（同一部作品，文件已自动并入，空目录将清理）", true},
 		{"作品已在「作品」整理，文件已自动并入", true},

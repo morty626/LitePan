@@ -65,6 +65,7 @@ jobs:
         run: |
           bash .github/scripts/test-upstream-pr.sh
           go test ./internal/mediaorganize/planner -list '^TestPlannerKeepsOdysseyInPlaceWithoutTMDBMatch$' | grep -Fx TestPlannerKeepsOdysseyInPlaceWithoutTMDBMatch
+          go test ./internal/mediaorganize/executor -list '^TestOrganizeThreeReleasePackagesExcludesAdvertisements$' | grep -Fx TestOrganizeThreeReleasePackagesExcludesAdvertisements
           go vet ./...
           make test
       - name: 构建 linux/amd64 镜像及内嵌前端

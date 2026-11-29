@@ -7,6 +7,7 @@ import (
 )
 
 const (
+	CurrentPolicyVersion       = 1
 	ActionKindRelocate         = "relocate"
 	ActionKindEnsureDir        = "ensure_dir"
 	ActionKindMoveAndRenameDir = "move_and_rename_dir"
@@ -32,6 +33,7 @@ type PlanAction struct {
 }
 
 type Plan struct {
+	PolicyVersion     int              `json:"policy_version,omitempty"`
 	RequiresTMDBMatch bool             `json:"requires_tmdb_match,omitempty"`
 	TaskID            string           `json:"task_id"`
 	CreatedAt         string           `json:"created_at"`

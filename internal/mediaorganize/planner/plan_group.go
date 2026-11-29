@@ -25,7 +25,17 @@ func (p *Planner) planGroupWithMatch(
 	year := key.yearPtr()
 	season := key.seasonPtr()
 
-	if p.isAlreadyOrganizedRenameGroup(key, items) {
+	sourceID, conflict := groupTMDBID(key, items)
+	rebound := knownMatch != nil && knownMatch.tmdbID != "" && (conflict || sourceID != knownMatch.tmdbID)
+	if conflict && !rebound {
+		const reason = "源文件与作品目录的 TMDB 编号不一致"
+		p.recordNeedsMatch(key, items, reason, nil)
+		for _, entry := range items {
+			p.skip(entry.item, reason)
+		}
+		return nil
+	}
+	if !rebound && p.isAlreadyOrganizedRenameGroup(key, items, sourceID) {
 		for _, entry := range items {
 			p.skip(entry.item, "已整理")
 		}
@@ -42,7 +52,7 @@ func (p *Planner) planGroupWithMatch(
 		}
 		return nil
 	}
-	if allowRecognition && p.isLowConfidenceGroup(key, items) {
+	if allowRecognition && p.isLowConfidenceGroup(key, items, sourceID) {
 		if p.deferForRecognition(key, items, alignDefaults, "识别置信度过低，请手动匹配", "识别置信度过低", nil) {
 			return nil
 		}
@@ -103,9 +113,9 @@ func (p *Planner) planGroupWithMatch(
 			p.log(fmt.Sprintf("[计划] %s 未匹配 TMDB，保留原位（%d 项）", title, len(items)))
 			return nil
 		}
-		if preserved := p.findExistingTMDBIDInGroup(items); preserved != "" {
-			tmdbInfo = tmdbMatchResult{tmdbID: preserved, confidence: 0.5}
-			p.log(fmt.Sprintf("[计划] 保留原有 TMDB 标识（TMDB 未匹配/不可达）: tmdb-%s", preserved))
+		if sourceID != "" {
+			tmdbInfo = tmdbMatchResult{tmdbID: sourceID, confidence: 0.5}
+			p.log(fmt.Sprintf("[计划] 保留原有 TMDB 标识: tmdb-%s", sourceID))
 		}
 	}
 	if tmdbInfo.tmdbID == "" {
@@ -185,11 +195,8 @@ func (p *Planner) planGroupWithMatch(
 	}
 
 	promotedMoveRef := ""
-	var covered map[string]bool
-	if p.useTMDB {
-		covered = p.coveredDirectories(items)
-	}
-	canChangeWorkDir := !p.useTMDB || covered[key.dirID]
+	covered := p.coveredDirectories(items)
+	canChangeWorkDir := covered[key.dirID]
 	if p.actionType == "move" && key.mediaKind == "movie" && key.dirID != "" && promotedMoveTarget != "" {
 		if canChangeWorkDir {
 			promotedMoveRef = p.ensurePromotedMovieMoveAction(
@@ -301,7 +308,7 @@ func (p *Planner) planGroupWithMatch(
 		}
 
 		var seasonDirRename *moplan.PlanAction
-		if isTV && p.actionType == "rename" && (!p.useTMDB || covered[entry.sourceDirID]) {
+		if isTV && p.actionType == "rename" && covered[entry.sourceDirID] {
 			seasonDirRename = p.ensureSeasonDirRenameAction(
 				entry.sourceDirID, entry.sourceDirName, entry.ancestors, key.dirID,
 				currentSeason, tmdbID, seasonDirRenameCache,
@@ -315,9 +322,9 @@ func (p *Planner) planGroupWithMatch(
 			p.skip(entry.item, "无法识别集数")
 			continue
 		}
-		if p.actionType == "rename" && rules.IsAlreadyOrganized(entry.item.Name, p.marker) &&
+		if !rebound && p.actionType == "rename" && rules.IsAlreadyOrganized(entry.item.Name, p.marker) &&
 			!p.renameEntryNeedsPlacement(key, entry) &&
-			!p.shouldKeepStructuredFileForTMDBDir(entry, items, tmdbID) {
+			!p.shouldKeepStructuredFileForTMDBDir(entry, sourceID, tmdbID) {
 			p.skip(entry.item, "已整理")
 			continue
 		}
@@ -452,15 +459,15 @@ func (p *Planner) recordNeedsMatch(key groupKey, items []batchEntry, reason stri
 	p.needsMatch = append(p.needsMatch, entry)
 }
 
-func (p *Planner) shouldKeepStructuredFileForTMDBDir(entry batchEntry, items []batchEntry, tmdbID string) bool {
-	if tmdbID == "" || p.findExistingTMDBIDInGroup(items) != "" {
+func (p *Planner) shouldKeepStructuredFileForTMDBDir(entry batchEntry, sourceID, tmdbID string) bool {
+	if tmdbID == "" || sourceID != "" {
 		return false
 	}
 	srcDirName := p.scannedDirNames[entry.sourceDirID]
 	return entry.sourceDirID == p.parentID || rules.IsGenericMediaDir(srcDirName)
 }
 
-func (p *Planner) isAlreadyOrganizedRenameGroup(key groupKey, items []batchEntry) bool {
+func (p *Planner) isAlreadyOrganizedRenameGroup(key groupKey, items []batchEntry, sourceID string) bool {
 	if p.actionType != "rename" || len(items) == 0 {
 		return false
 	}
@@ -468,7 +475,7 @@ func (p *Planner) isAlreadyOrganizedRenameGroup(key groupKey, items []batchEntry
 		if key.dirID != "" && rules.FindTMDBIDInName(key.dirName) == "" {
 			return false
 		}
-		if p.findExistingTMDBIDInGroup(items) == "" {
+		if sourceID == "" {
 			return false
 		}
 	}
@@ -641,21 +648,34 @@ func (p *Planner) planMetaFollowers(entry batchEntry, newBase, ext, dependAction
 	p.diagnostics["meta_followers"] = followers
 }
 
-func (p *Planner) findExistingTMDBIDInGroup(items []batchEntry) string {
+// Only the work directory and its descendants can identify a work; an enclosing
+// series may have its own ID even when it contains a separate movie.
+func groupTMDBID(key groupKey, items []batchEntry) (string, bool) {
+	id := rules.FindTMDBIDInName(key.dirName)
+	add := func(name string) bool {
+		next := rules.FindTMDBIDInName(name)
+		if next == "" {
+			return true
+		}
+		if id != "" && next != id {
+			return false
+		}
+		id = next
+		return true
+	}
 	for _, entry := range items {
-		if id := rules.FindTMDBIDInName(entry.item.Name); id != "" {
-			return id
+		if !add(entry.item.Name) {
+			return "", true
 		}
-		if entry.sourceDirName != "" {
-			if id := rules.FindTMDBIDInName(entry.sourceDirName); id != "" {
-				return id
-			}
-		}
+		insideWork := false
 		for _, anc := range entry.ancestors {
-			if id := rules.FindTMDBIDInName(anc.Name); id != "" {
-				return id
+			if key.dirID != "" && anc.ID == key.dirID {
+				insideWork = true
+			}
+			if insideWork && !add(anc.Name) {
+				return "", true
 			}
 		}
 	}
-	return ""
+	return id, false
 }
