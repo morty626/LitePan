@@ -73,7 +73,7 @@ func (p *Planner) planGroupWithMatch(
 			return err
 		}
 	}
-	if allowRecognition && p.useTMDB && p.tmdbAvailable && tmdbInfo.tmdbID == "" {
+	if allowRecognition && p.useTMDB && p.tmdbAvailable && tmdbInfo.tmdbID == "" && !(tmdbInfo.ambiguous && tmdbInfo.year != nil) {
 		matchReason := "TMDB 未匹配到影片，可手动选择"
 		skipReason := "未匹配 TMDB"
 		if tmdbInfo.ambiguous {
@@ -85,20 +85,22 @@ func (p *Planner) planGroupWithMatch(
 		}
 	}
 	if tmdbInfo.ambiguous {
+		years := make(map[string]bool)
 		versions := make([]string, 0, len(tmdbInfo.candidates))
-		for _, c := range tmdbInfo.candidates {
-			if c.year != "" {
-				versions = append(versions, fmt.Sprintf("%s (%s)", c.title, c.year))
-			} else {
-				versions = append(versions, c.title)
-			}
-		}
-		reason := fmt.Sprintf("TMDB 存在多个版本（%s），请给源文件夹补上年份后重试", strings.Join(versions, " / "))
 		cands := make([]map[string]any, 0, len(tmdbInfo.candidates))
 		for _, c := range tmdbInfo.candidates {
-			cands = append(cands, map[string]any{"title": c.title, "year": c.year})
+			if c.year != "" {
+				years[c.year] = true
+			}
+			versions = append(versions, strings.TrimSpace(c.title+" "+c.year)+" {tmdb-"+c.id+"}")
+			cands = append(cands, map[string]any{"id": c.id, "title": c.title, "year": c.year})
 		}
-		p.recordNeedsMatch(key, items, "TMDB 存在多个版本，请手动选择", map[string]any{"candidates": cands})
+		reason := "TMDB 存在多个版本，请手动选择编号：" + strings.Join(versions, " / ")
+		if tmdbInfo.year == nil && len(years) > 1 {
+			reason += "；或请给源文件夹补上年份后重试"
+		}
+		p.log("[计划] " + reason)
+		p.recordNeedsMatch(key, items, reason, map[string]any{"candidates": cands})
 		for _, entry := range items {
 			p.skip(entry.item, reason)
 		}

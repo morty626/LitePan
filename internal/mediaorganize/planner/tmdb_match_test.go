@@ -150,7 +150,7 @@ func TestTMDBChecksIdentityBeforeAcceptingSearchOrderOrYear(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		id, _, _, _ := rules.ExtractTMDBDisplayFields(hit, "movie")
+		id, _, _, _ := rules.ExtractTMDBDisplayFields(hit.raw, "movie")
 		if id != tt.want {
 			t.Errorf("query %q selected %q, want %q", tt.q, id, tt.want)
 		}
@@ -307,12 +307,12 @@ func TestOrganizerAcceptsOnlyConfirmedAlternativeTitle(t *testing.T) {
 		want  bool
 	}{{"海贼王", true}, {"完全不相关的作品", false}} {
 		hit, err := p.confirmSearchResult(search, tc.query, &year, "tv")
-		if err != nil || (hit != nil) != tc.want {
+		if err != nil || (hit.raw != nil) != tc.want {
 			t.Errorf("%q: hit=%v err=%v", tc.query, hit, err)
 		}
 	}
 	search = append(search, map[string]any{"id": 99, "name": "航海王", "first_air_date": "1999-04-01"})
-	if hit, err := p.confirmSearchResult(search, "航海王", &year, "tv"); err != nil || hit != nil {
+	if hit, err := p.confirmSearchResult(search, "航海王", &year, "tv"); err != nil || hit.raw != nil || !hit.ambiguous || len(hit.candidates) != 2 {
 		t.Fatalf("ambiguous exact title: hit=%v err=%v", hit, err)
 	}
 }

@@ -2,6 +2,7 @@ package executor_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -28,6 +29,15 @@ func (r *packageRecognizer) Enhance(_ context.Context, req recognition.BatchRequ
 }
 
 func TestOrganizeThreeReleasePackagesExcludesAdvertisements(t *testing.T) {
+	checkOdysseyPackages(t, false)
+}
+
+func TestSameYearOdysseyPackagesRequireManualID(t *testing.T) {
+	checkOdysseyPackages(t, true)
+}
+
+func checkOdysseyPackages(t *testing.T, ambiguous bool) {
+	t.Helper()
 	const prefix = "【更多高清影视请访问 www.example.com】奥德赛[中文字幕+特效字幕].The.Odyssey.2026.USA.V2."
 	const ad = "【更多高品质资源请访问 www.example.com】【更多高品质资源请访问 www.example.com】"
 	const stem = "The Odyssey 2026 USA V2 BluRay 2160p DTS-HDMA5.1 HDR10 x265 10bit-DreamHD"
@@ -45,8 +55,12 @@ func TestOrganizeThreeReleasePackagesExcludesAdvertisements(t *testing.T) {
 		fs.dirs[src] = append(fs.dirs[src], domain.FileItem{ID: src + "-mp4", Name: ad + ".MP4", Size: 296080}, domain.FileItem{ID: src + "-mkv", Name: ad + ".MKV", Size: 636976})
 	}
 	tmdb := &plannerMockTMDB{searchFn: func(q string, _ *int) []map[string]any {
-		if q == "奥德赛" || strings.EqualFold(q, "The Odyssey") {
-			return []map[string]any{{"id": 1368337, "title": "奥德赛", "original_title": "The Odyssey", "release_date": "2026-07-17"}}
+		if q == "奥德赛" || q == "奥德赛 The Odyssey" || strings.EqualFold(q, "The Odyssey") {
+			hits := []map[string]any{{"id": 1368337, "title": "奥德赛", "original_title": "The Odyssey", "release_date": "2026-07-15"}}
+			if ambiguous {
+				hits = append(hits, map[string]any{"id": 1698863, "title": "奥德赛", "original_title": "The Odyssey", "release_date": "2026-07-03"})
+			}
+			return hits
 		}
 		return nil
 	}}
@@ -61,6 +75,28 @@ func TestOrganizeThreeReleasePackagesExcludesAdvertisements(t *testing.T) {
 		plan, err := build().Build()
 		if err != nil {
 			t.Fatal(err)
+		}
+		if ambiguous && i == 0 {
+			needs, _ := plan.Diagnostics["needs_match"].([]map[string]any)
+			if len(plan.Actions) != 0 || len(needs) != 3 {
+				t.Fatalf("ambiguous result acted on files or lost work groups: actions=%+v needs=%+v", plan.Actions, needs)
+			}
+			for _, work := range needs {
+				candidates, _ := work["candidates"].([]map[string]any)
+				ids, _ := work["source_ids"].([]string)
+				if len(candidates) < 2 || len(ids) != 1 || !strings.HasPrefix(ids[0], "film") || !strings.Contains(fmt.Sprint(work["reason"]), "{tmdb-1368337}") || !strings.Contains(fmt.Sprint(work["reason"]), "{tmdb-1698863}") {
+					t.Fatalf("missing the selectable IDs or incorrect source: %+v", work)
+				}
+				group := planner.ManualMatchGroup{GroupUID: work["group_uid"].(string), MediaKind: "movie", DirID: work["dir_id"].(string), DirName: work["dir_name"].(string), SourceIDs: ids}
+				manual, err := build().ReplanMatchedGroup(group, map[string]any{"id": 1368337, "title": "奥德赛", "original_title": "The Odyssey", "release_date": "2026-07-15"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := executor.New(context.Background(), fs, manual, 1, false, nil, nil).Apply(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			continue
 		}
 		for _, a := range plan.Actions {
 			if (a.SourceID == "encode" || a.SourceID == "remux") && a.Kind == "move_and_rename_dir" {
@@ -78,7 +114,7 @@ func TestOrganizeThreeReleasePackagesExcludesAdvertisements(t *testing.T) {
 		}
 	}
 	if len(ai.inputs) != 0 {
-		t.Errorf("这些发行包应能直接匹配，实际送入 AI 的文件：%v", ai.inputs)
+		t.Errorf("唯一匹配和同名同年歧义均无需 AI，实际送入 AI 的文件：%v", ai.inputs)
 	}
 	target := "library/奥德赛 (2026) {tmdb-1368337}"
 	if len(fs.dirs["library"]) != 1 || len(fs.dirs[target]) != 4 {
