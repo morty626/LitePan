@@ -293,6 +293,9 @@ func (s *Service) ApplyTask(ctx context.Context, taskID string) (map[string]any,
 	if plan == nil {
 		return nil, domain.Errorf(domain.CodeValidation, "当前没有可执行的计划，请先生成计划")
 	}
+	if rules.SettingBool(cfg["use_tmdb"], false) && !plan.RequiresTMDBMatch {
+		return nil, domain.Errorf(domain.CodeValidation, "当前计划未经 TMDB 强制匹配，请重新生成计划")
+	}
 
 	s.discardStop(taskID)
 	s.appendLog(taskID, "[MediaOrganize] 开始执行计划")

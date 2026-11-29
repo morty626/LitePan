@@ -534,7 +534,7 @@ func (e *Executor) execMoveAndRenameDir(action *moplan.PlanAction) error {
 		return nil
 	}
 
-	if !e.canWholeDirMove(sourceID, sourceLabel, promotedFromTVTree) {
+	if !e.canWholeDirMove(sourceID, sourceLabel, "ref:"+action.ID, promotedFromTVTree) {
 		folderID, err := e.ensureTargetFolder(targetParentID, targetName)
 		if err != nil {
 			return fmt.Errorf("创建目录失败: %w", err)

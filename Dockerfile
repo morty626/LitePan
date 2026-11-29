@@ -3,25 +3,27 @@
 ARG DEBIAN_IMAGE=debian:bookworm-slim
 
 FROM node:20-bookworm-slim AS web
+ARG NPM_REGISTRY=https://registry.npmmirror.com
 
 WORKDIR /src/web
 
 COPY web/package.json web/package-lock.json ./
-RUN npm config set registry https://registry.npmmirror.com \
+RUN npm config set registry "${NPM_REGISTRY}" \
     && npm ci
 
 COPY web/ ./
-RUN npm run type-check && npm run build
+RUN npm run type-check && npm run test:upload && npm run build
 
 
 FROM golang:1.26.6-bookworm AS build
+ARG GO_MODULE_PROXY=https://goproxy.cn,direct
 
 WORKDIR /src
 
 # 与 go.mod 的 go 1.26.4 对齐；local 禁止再去拉 toolchain，避免 proxy.golang.org 中断
 ENV GOTOOLCHAIN=local \
     CGO_ENABLED=0 \
-    GOPROXY=https://goproxy.cn,direct
+    GOPROXY=${GO_MODULE_PROXY}
 ARG BUILD_TAGS=fuse
 
 COPY go.mod go.sum ./

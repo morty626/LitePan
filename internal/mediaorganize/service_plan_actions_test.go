@@ -37,6 +37,19 @@ func containsString(ss []string, want string) bool {
 	return false
 }
 
+func TestApplyRejectsPlanPredatingRequiredTMDBMatch(t *testing.T) {
+	const taskID = "old-plan"
+	svc, _ := newPlanTestService(t, taskID)
+	if err := svc.savePlan(taskID, &Plan{TaskID: taskID, Actions: []PlanAction{
+		{ID: "old", Kind: ActionKindRelocate, Metadata: map[string]any{"tmdb_id": "123"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ApplyTask(context.Background(), taskID); err == nil || !strings.Contains(err.Error(), "重新生成") {
+		t.Fatalf("旧计划中的编号可能来自文件名，应要求重新生成: %v", err)
+	}
+}
+
 func TestDeletePlanActionsOnlyRemovesEligibleAndSavesWhenNeeded(t *testing.T) {
 	const taskID = "plan-actions"
 	svc, _ := newPlanTestService(t, taskID)
