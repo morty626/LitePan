@@ -34,6 +34,9 @@ func ExtractTMDBDisplayFields(result map[string]any, mediaType string) (id, titl
 		}
 	}
 	id = strings.TrimSpace(toString(result["id"]))
+	if n, err := strconv.ParseUint(id, 10, 64); err != nil || n == 0 || len(id) > 10 {
+		id = ""
+	}
 	title = strings.TrimSpace(strVal(result["title"]))
 	if title == "" {
 		title = strings.TrimSpace(strVal(result["name"]))

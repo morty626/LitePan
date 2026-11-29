@@ -37,6 +37,10 @@ func (r tmdbMatchResult) confidenceOr(defaultVal float64, tmdbID string) float64
 }
 
 func (p *Planner) matchTMDBForGroup(key groupKey, items []batchEntry) (tmdbMatchResult, error) {
+	return p.matchTMDBWithSeasonYear(key, items, key.yearPtr())
+}
+
+func (p *Planner) matchTMDBWithSeasonYear(key groupKey, items []batchEntry, seasonYear *int) (tmdbMatchResult, error) {
 	title := strings.TrimSpace(key.title)
 	if title == "" {
 		return tmdbMatchResult{}, nil
@@ -51,8 +55,8 @@ func (p *Planner) matchTMDBForGroup(key groupKey, items []batchEntry) (tmdbMatch
 		info, err := p.tmdb.Lookup(p.ctx, existingTMDBID, groupMediaType)
 		if err == nil {
 			raw := rules.RawJSONToMap(info)
-			if raw != nil && fmt.Sprint(raw["id"]) != "" {
-				id, tTitle, tOriginal, tYear := rules.ExtractTMDBDisplayFields(raw, groupMediaType)
+			id, tTitle, tOriginal, tYear := rules.ExtractTMDBDisplayFields(raw, groupMediaType)
+			if id == existingTMDBID {
 				p.log(fmt.Sprintf("[计划] TMDB ID 直查命中: tmdb-%s -> %s (%v)", id, tTitle, tYear))
 				p.sleepTMDB()
 				return tmdbMatchResult{
@@ -75,7 +79,10 @@ func (p *Planner) matchTMDBForGroup(key groupKey, items []batchEntry) (tmdbMatch
 	}
 	var attempts []rules.TMDBMatchAttempt
 	keyYear := key.yearPtr()
-	if groupMediaType == "tv" {
+	if p.applyingAI {
+		// AI 提供新的查询词，避免原始目录名再次覆盖它。
+		attempts = []rules.TMDBMatchAttempt{{Title: title, Year: keyYear, Source: "AI"}}
+	} else if groupMediaType == "tv" {
 		attempts = rules.BuildTVShowMatchAttempts(title, keyYear, key.dirName)
 	} else {
 		attempts = rules.BuildTMDBMatchAttempts(title, keyYear, key.dirName, fileParses)
@@ -114,21 +121,21 @@ func (p *Planner) matchTMDBForGroup(key groupKey, items []batchEntry) (tmdbMatch
 	seasonAwareMatched := false
 	if groupMediaType == "tv" {
 		season := explicitLaterTVSeason(key, items)
-		if season != nil && keyYear != nil {
+		if season != nil && seasonYear != nil {
 			var err error
-			selected, err = p.matchTVBySeasonYear(attempts, *season, *keyYear)
+			selected, err = p.matchTVBySeasonYear(attempts, *season, *seasonYear)
 			if err != nil {
 				p.log(fmt.Sprintf("[计划] TMDB 季度校验异常 %s: %v", title, err))
 				return tmdbMatchResult{}, nil
 			}
 			if selected == nil {
-				p.log(fmt.Sprintf("[计划] TMDB 未找到标题、第 %d 季与 %d 年同时匹配的剧集，留待 AI/手动匹配", *season, *keyYear))
+				p.log(fmt.Sprintf("[计划] TMDB 未找到标题、第 %d 季与 %d 年同时匹配的剧集，留待 AI/手动匹配", *season, *seasonYear))
 				return tmdbMatchResult{}, nil
 			}
 			inferredSeason = season
 			seasonAwareMatched = true
 			chosenYear = nil // 目录年份是季度年份，不是整剧首播年份。
-			p.log(fmt.Sprintf("[计划] TMDB 季度校验匹配: %s | Season %02d (%d) -> tmdb-%v", title, *season, *keyYear, selected["id"]))
+			p.log(fmt.Sprintf("[计划] TMDB 季度校验匹配: %s | Season %02d (%d) -> tmdb-%v", title, *season, *seasonYear, selected["id"]))
 		}
 	}
 
@@ -179,7 +186,7 @@ func (p *Planner) matchTMDBForGroup(key groupKey, items []batchEntry) (tmdbMatch
 	p.sleepTMDB()
 
 	if selected == nil {
-		p.log(fmt.Sprintf("[计划] TMDB 未找到: %s (%v)，使用 guessit 识别结果", chosenTitle, chosenYear))
+		p.log(fmt.Sprintf("[计划] TMDB 未找到: %s (%v)", chosenTitle, chosenYear))
 		return tmdbMatchResult{}, nil
 	}
 

@@ -31,6 +31,22 @@ type batchEntry struct {
 	specialLabel  string
 }
 
+// 目录只有在其媒体文件和子目录均由本组覆盖时，才适合随作品改名或搬走。
+func (p *Planner) coveredDirectories(items []batchEntry) map[string]bool {
+	covered := map[string]bool{}
+	members := map[string]int{}
+	for _, entry := range items {
+		for dir := entry.sourceDirID; dir != "" && dir != p.parentID; dir = p.scannedDirParents[dir] {
+			members[dir]++
+			if members[dir] != p.dirMemberCount[dir] {
+				break
+			}
+			covered[dir] = true
+		}
+	}
+	return covered
+}
+
 func (p *Planner) planBatch(entries []batchEntry, label string) error {
 	if len(entries) == 0 {
 		return nil

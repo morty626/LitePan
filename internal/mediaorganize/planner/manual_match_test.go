@@ -310,4 +310,58 @@ func TestSpecialDirEpisodeGoesToSeason00(t *testing.T) {
 	if f3.Metadata["media_kind"] != "tv" {
 		t.Fatalf("文件名含剧集名的番外应归剧集: media_kind=%v target=%q", f3.Metadata["media_kind"], f3.TargetName)
 	}
+
+	// 同目录中只有电影通过 TMDB 时，目录改名会连带改变两集剧集的路径。
+	movieOnly := &mockTMDB{searchFn: func(query string, year *int) []map[string]any {
+		if strings.Contains(query, "一人之下") {
+			return nil
+		}
+		return tmdb.searchFn(query, year)
+	}}
+	plan, err = newTestPlanner(fs, movieOnly, "root").Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundMovie := false
+	for _, a := range plan.Actions {
+		if a.SourceID == "f2" {
+			foundMovie = true
+		}
+		if a.Kind != moplan.ActionKindDeleteEmptyDir && (a.SourceID == "sp" || a.SourceID == "cat" || a.SourceID == "show" || a.SourceID == "f1" || a.SourceID == "f3") {
+			t.Fatalf("未匹配的剧集必须保留原路径: %+v", a)
+		}
+	}
+	if !foundMovie || len(plan.Skipped) != 2 {
+		t.Fatalf("应只整理确认的电影: %+v", plan)
+	}
+}
+
+func TestManualMatchLeavesOtherFilesInSharedDirectory(t *testing.T) {
+	fs := &mockFS{dirs: map[string][]domain.FileItem{
+		"root": {{ID: "pack", Name: "合集+字幕", IsDir: true}},
+		"pack": {{ID: "picked", Name: "The Odyssey 2026 USA V2.mkv"}, {ID: "other", Name: "unidentified.mkv"}},
+	}}
+	group := planner.ManualMatchGroup{GroupUID: "movie|||The Odyssey", MediaKind: "movie", ScanDirID: "pack", ScanDirName: "合集+字幕", SourceIDs: []string{"picked"}}
+	raw := map[string]any{"id": 12345, "title": "奥德赛", "release_date": "2026-07-17"}
+	newPlanner := func() *planner.Planner { return newTestPlanner(fs, &mockTMDB{}, "root") }
+	plan, err := newPlanner().ReplanMatchedGroup(group, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	picked := false
+	for _, action := range plan.Actions {
+		if action.SourceID == "pack" && action.Kind != moplan.ActionKindDeleteEmptyDir || action.SourceID == "other" {
+			t.Fatalf("手动绑定牵连了其它文件: %+v", action)
+		}
+		if action.SourceID == "picked" && action.Metadata["tmdb_id"] == "12345" {
+			picked = true
+		}
+	}
+	if !picked {
+		t.Fatalf("未整理选定文件: %+v", plan)
+	}
+	fs.dirs["pack"] = fs.dirs["pack"][1:]
+	if _, err := newPlanner().ReplanMatchedGroup(group, raw); err == nil {
+		t.Fatal("源文件已消失时不能将同目录其它文件绑定到选定作品")
+	}
 }

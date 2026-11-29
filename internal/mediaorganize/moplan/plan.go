@@ -32,13 +32,14 @@ type PlanAction struct {
 }
 
 type Plan struct {
-	TaskID         string           `json:"task_id"`
-	CreatedAt      string           `json:"created_at"`
-	TargetRootID   string           `json:"target_root_id"`
-	TargetParentID string           `json:"target_parent_id"`
-	Actions        []PlanAction     `json:"actions,omitempty"`
-	Skipped        []map[string]any `json:"skipped,omitempty"`
-	Diagnostics    map[string]any   `json:"diagnostics,omitempty"`
+	RequiresTMDBMatch bool             `json:"requires_tmdb_match,omitempty"`
+	TaskID            string           `json:"task_id"`
+	CreatedAt         string           `json:"created_at"`
+	TargetRootID      string           `json:"target_root_id"`
+	TargetParentID    string           `json:"target_parent_id"`
+	Actions           []PlanAction     `json:"actions,omitempty"`
+	Skipped           []map[string]any `json:"skipped,omitempty"`
+	Diagnostics       map[string]any   `json:"diagnostics,omitempty"`
 }
 
 func (p Plan) MarshalJSON() ([]byte, error) {

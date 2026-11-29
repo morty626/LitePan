@@ -175,10 +175,13 @@ func (e *Executor) isMetadataFile(name string) bool {
 	return ok
 }
 
-func (e *Executor) plannedRelocateFileIDs(sourceDirID string) map[string]struct{} {
+func (e *Executor) plannedRelocateFileIDs(sourceDirID, targetRef string) map[string]struct{} {
 	out := map[string]struct{}{}
 	for _, a := range e.plan.Actions {
 		if a.Kind != moplan.ActionKindRelocate || a.SourceParentID != sourceDirID {
+			continue
+		}
+		if e.plan.RequiresTMDBMatch && (a.TargetParentID != targetRef || a.Status == "skipped" || a.Status == "failed") {
 			continue
 		}
 		if a.SourceID != "" {
@@ -200,17 +203,17 @@ func (e *Executor) plannedMetaSourceDirs() map[string]struct{} {
 	return out
 }
 
-func (e *Executor) canWholeDirMove(sourceID, sourceLabel string, promotedFromTVTree bool) bool {
+func (e *Executor) canWholeDirMove(sourceID, sourceLabel, targetRef string, promotedFromTVTree bool) bool {
 	items, err := e.listDir(sourceID, true)
 	if err != nil {
 		e.log(fmt.Sprintf("[执行] 读取源目录失败 %s: %v，改用新建目录的方式", sourceLabel, err))
 		return false
 	}
-	plannedFiles := e.plannedRelocateFileIDs(sourceID)
+	plannedFiles := e.plannedRelocateFileIDs(sourceID, targetRef)
 	plannedMetaDirs := e.plannedMetaSourceDirs()
 	for _, item := range items {
 		if item.IsDir {
-			if promotedFromTVTree {
+			if promotedFromTVTree && !e.plan.RequiresTMDBMatch {
 				continue
 			}
 			e.log(fmt.Sprintf("[执行] 源目录「%s」含其它子目录，改用新建目录", sourceLabel))

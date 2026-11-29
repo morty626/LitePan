@@ -10,12 +10,14 @@ import (
 )
 
 type ManualMatchGroup struct {
-	GroupUID  string
-	MediaKind string
-	DirID     string
-	DirName   string
-	Title     string
-	SourceIDs []string
+	GroupUID    string
+	MediaKind   string
+	DirID       string
+	DirName     string
+	ScanDirID   string
+	ScanDirName string
+	Title       string
+	SourceIDs   []string
 }
 
 func (p *Planner) ReplanMatchedGroup(group ManualMatchGroup, raw map[string]any) (*moplan.Plan, error) {
@@ -54,6 +56,9 @@ func (p *Planner) ReplanMatchedGroup(group ManualMatchGroup, raw map[string]any)
 		key.mediaKind = selectedKind
 	}
 	match := manualTMDBMatchResult(raw, key.mediaKind)
+	if match.tmdbID == "" {
+		return nil, domain.Errorf(domain.CodeValidation, "所选 TMDB 作品缺少有效 ID")
+	}
 	// 人工选择的 TMDB 作品是最终依据：目录中的年份可能是当季年份，
 	// 不能继续覆盖剧集首播年份。
 	if match.title != "" {
@@ -73,6 +78,9 @@ func (p *Planner) ReplanMatchedGroup(group ManualMatchGroup, raw map[string]any)
 func (p *Planner) collectEntriesForManualMatch(group ManualMatchGroup) ([]batchEntry, error) {
 	if group.DirID != "" {
 		return p.collectEntriesUnderDir(group.DirID, group.DirName)
+	}
+	if group.ScanDirID != "" {
+		return p.collectEntriesUnderDir(group.ScanDirID, group.ScanDirName)
 	}
 	items, err := p.listWithRetry(p.parentID, "根目录")
 	if err != nil {
@@ -117,8 +125,8 @@ func locateManualMatchGroup(groups map[groupKey][]batchEntry, group ManualMatchG
 	if len(groups) == 0 {
 		return groupKey{}, nil, false
 	}
-	if key, items, ok := locateManualMatchFiles(groups, group); ok {
-		return key, items, true
+	if len(group.SourceIDs) > 0 {
+		return locateManualMatchFiles(groups, group)
 	}
 	for key, items := range groups {
 		if groupUIDOf(key) == group.GroupUID {
