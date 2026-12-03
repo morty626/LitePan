@@ -34,6 +34,9 @@ func ExtractTMDBDisplayFields(result map[string]any, mediaType string) (id, titl
 		}
 	}
 	id = strings.TrimSpace(toString(result["id"]))
+	if n, err := strconv.ParseUint(id, 10, 64); err != nil || n == 0 || len(id) > 10 {
+		id = ""
+	}
 	title = strings.TrimSpace(strVal(result["title"]))
 	if title == "" {
 		title = strings.TrimSpace(strVal(result["name"]))
@@ -224,6 +227,13 @@ func strongTMDBTitleKey(title string) string {
 		}
 		return -1
 	}, strings.TrimSpace(title))
+}
+
+// Match the displayed title, original title, or a bilingual release naming both.
+func SameTMDBWorkTitle(query, title, original string) bool {
+	q := strongTMDBTitleKey(query)
+	t, o := strongTMDBTitleKey(title), strongTMDBTitleKey(original)
+	return q != "" && (q == t || q == o || (t != "" && o != "" && t != o && (q == t+o || q == o+t)))
 }
 
 func absInt(v int) int {

@@ -757,6 +757,24 @@ type flakyMoveFS struct {
 	failMove bool
 }
 
+func TestVerifiedMovieCannotCarryUnmatchedSubdirectory(t *testing.T) {
+	fs := &mockExecFS{dirs: map[string][]domain.FileItem{
+		"root":  {{ID: "src", Name: "电影包", IsDir: true}, {ID: "target", Name: "电影库", IsDir: true}},
+		"src":   {{ID: "movie", Name: "电影.mkv"}, {ID: "extra", Name: "其他", IsDir: true}},
+		"extra": {{ID: "unknown", Name: "未识别.mkv"}},
+	}}
+	plan := &moplan.Plan{RequiresTMDBMatch: true, Actions: []moplan.PlanAction{
+		{ID: "work", Kind: moplan.ActionKindMoveAndRenameDir, SourceID: "src", SourceParentID: "root", SourceName: "电影包", TargetParentID: "target", TargetName: "电影 (2026) {tmdb-123}", Metadata: map[string]any{"promoted_from_tv_tree": true}},
+		{ID: "file", Kind: moplan.ActionKindRelocate, SourceID: "movie", SourceName: "电影.mkv", SourceParentID: "src", TargetParentID: "ref:work", TargetName: "电影.mkv", Metadata: map[string]any{"tmdb_id": "123"}},
+	}}
+	if _, err := executor.New(context.Background(), fs, plan, 1, false, nil, nil).Apply(); err != nil {
+		t.Fatal(err)
+	}
+	if len(fs.dirs["src"]) != 1 || fs.dirs["src"][0].ID != "extra" || fs.dirs["extra"][0].ID != "unknown" || plan.Actions[1].Status != "done" {
+		t.Fatalf("匹配文件应单独移出，未匹配子树留在原位: %+v %+v", fs.dirs, plan.Actions)
+	}
+}
+
 func (m *flakyMoveFS) MoveFiles(ctx context.Context, accountID int64, fileIDs []string, targetParentID, sourceParentID string) error {
 	err := m.mockExecFS.MoveFiles(ctx, accountID, fileIDs, targetParentID, sourceParentID)
 	if m.failMove {

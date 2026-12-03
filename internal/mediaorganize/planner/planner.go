@@ -38,6 +38,7 @@ type Planner struct {
 	refreshedDirs     map[string]struct{}
 	scannedDirNames   map[string]string
 	scannedDirParents map[string]string
+	dirMemberCount    map[string]int
 	scannedFiles      int
 	processedBatches  int
 	currentDir        string
@@ -114,6 +115,7 @@ func New(
 		refreshedDirs:     map[string]struct{}{},
 		scannedDirNames:   map[string]string{},
 		scannedDirParents: map[string]string{},
+		dirMemberCount:    map[string]int{},
 		tvSeasonsCache:    map[string][]map[string]any{},
 	}
 	p.loadSettings()
@@ -236,7 +238,7 @@ func (p *Planner) validateTMDB() error {
 	apiKey := p.tmdbAPIKey()
 	p.diagnostics["tmdb_api_key_configured"] = apiKey != ""
 	if apiKey == "" {
-		p.log("[计划] 未配置 TMDB API Key，仅使用文件名识别")
+		p.log("[计划] 未配置 TMDB API Key，需匹配的作品将保留原位")
 		p.diagnostics["tmdb_status"] = "no_api_key"
 		return nil
 	}
@@ -255,7 +257,7 @@ func (p *Planner) validateTMDB() error {
 		p.log("[计划] TMDB 连通正常")
 	} else {
 		p.diagnostics["tmdb_status"] = "unreachable"
-		p.log("[计划] TMDB 无法连通，将跳过 TMDB 匹配（请检查 API Key、网络或代理）")
+		p.log("[计划] TMDB 无法连通，需匹配的作品将保留原位（请检查 API Key、网络或代理）")
 	}
 	return nil
 }
@@ -287,13 +289,15 @@ func (p *Planner) finalize() *moplan.Plan {
 		p.log(fmt.Sprintf("[计划] 已扫描 %d 个目录，未发现可整理的媒体文件（请确认目标目录选对了、且里面确实有视频文件）", p.scannedDirs))
 	}
 	return &moplan.Plan{
-		TaskID:         p.taskID,
-		CreatedAt:      time.Now().Format("2006-01-02 15:04:05"),
-		TargetRootID:   p.targetRootID,
-		TargetParentID: p.parentID,
-		Actions:        append([]moplan.PlanAction(nil), p.actions...),
-		Skipped:        append([]map[string]any(nil), p.skippedItems...),
-		Diagnostics:    p.diagnostics,
+		PolicyVersion:     moplan.CurrentPolicyVersion,
+		TaskID:            p.taskID,
+		RequiresTMDBMatch: p.useTMDB,
+		CreatedAt:         time.Now().Format("2006-01-02 15:04:05"),
+		TargetRootID:      p.targetRootID,
+		TargetParentID:    p.parentID,
+		Actions:           append([]moplan.PlanAction(nil), p.actions...),
+		Skipped:           append([]map[string]any(nil), p.skippedItems...),
+		Diagnostics:       p.diagnostics,
 	}
 }
 
@@ -327,6 +331,9 @@ func (p *Planner) add(action moplan.PlanAction) moplan.PlanAction {
 }
 
 func (p *Planner) skip(item domain.FileItem, reason string) {
+	if reason == rules.ReleaseAdvertisementSkip {
+		p.log(fmt.Sprintf("[计划] 跳过发行站广告：%s", item.Name))
+	}
 	p.skippedItems = append(p.skippedItems, map[string]any{
 		"file_id":   item.ID,
 		"file_name": item.Name,
@@ -352,7 +359,7 @@ func (p *Planner) isCategoryDir(name string, items []domain.FileItem) bool {
 	rangeDirs := 0
 	workDirs := 0
 	for _, item := range items {
-		if p.isMedia(item) {
+		if p.isMedia(item) && !rules.IsReleaseAdvertisement(item.Name) {
 			directMedia++
 		}
 		if item.IsDir {
@@ -402,6 +409,13 @@ func (p *Planner) scanDir(dirID, label string) ([]domain.FileItem, error) {
 		return nil, fmt.Errorf("%s(%s): %w", label, dirID, err)
 	}
 	p.scannedDirs++
+	count := 0
+	for _, item := range items {
+		if item.IsDir || p.isMedia(item) {
+			count++
+		}
+	}
+	p.dirMemberCount[dirID] = count
 	if p.scannedDirs%5 == 0 {
 		p.emitProgress()
 	}
@@ -573,7 +587,7 @@ func cloneAncestors(in []rules.Ancestor) []rules.Ancestor {
 
 var shortTitleRe = regexp.MustCompile(`^[A-Za-z0-9._\-]{1,6}$`)
 
-func (p *Planner) isLowConfidenceGroup(key groupKey, items []batchEntry) bool {
+func (p *Planner) isLowConfidenceGroup(key groupKey, items []batchEntry, sourceID string) bool {
 	title := strings.TrimSpace(key.title)
 	if title == "" {
 		return true
@@ -592,7 +606,7 @@ func (p *Planner) isLowConfidenceGroup(key groupKey, items []batchEntry) bool {
 			return false
 		}
 	}
-	if p.findExistingTMDBIDInGroup(items) != "" {
+	if sourceID != "" {
 		return false
 	}
 	if shortTitleRe.MatchString(title) {

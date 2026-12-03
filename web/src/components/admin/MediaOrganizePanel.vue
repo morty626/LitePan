@@ -1142,6 +1142,11 @@ defineExpose({
 
         <div class="modal-form__row">
           <FormField label="使用 TMDB 匹配">
+            <template #help>
+              <SettingsHelpTooltip title="TMDB 匹配">
+                <p>开启后，仅整理匹配成功的作品。未匹配的作品保留原位，可在计划预览中手动匹配。</p>
+              </SettingsHelpTooltip>
+            </template>
             <AppSelect v-model="form.use_tmdb" :options="boolOptions" />
           </FormField>
         </div>
@@ -1219,8 +1224,8 @@ defineExpose({
           v-else-if="preview.tmdbStatus.value && preview.tmdbStatus.value !== 'available'"
           class="organize-plan-tmdb-banner"
         >
-          <span v-if="preview.tmdbStatus.value === 'no_api_key'">未配置 TMDB API Key，本次计划仅使用文件名识别；请先在「整理设置」保存 Key 后重新生成。</span>
-          <span v-else-if="preview.tmdbStatus.value === 'unreachable'">TMDB 不可达，本次计划跳过了 TMDB 匹配；请检查网络或代理后再点击「重新生成」。</span>
+          <span v-if="preview.tmdbStatus.value === 'no_api_key'">未配置 TMDB API Key，作品保留原位。请在「整理设置」保存 Key 后重新生成计划。</span>
+          <span v-else-if="preview.tmdbStatus.value === 'unreachable'">TMDB 不可达，作品保留原位。请检查网络或代理后重新生成计划。</span>
           <span v-else>TMDB 状态异常: {{ preview.tmdbStatus.value }}</span>
           <AppButton type="button" variant="secondary" size="sm" :disabled="tmdbTesting" @click="testTmdb">
             {{ tmdbTesting ? "测试中…" : "立即测试" }}

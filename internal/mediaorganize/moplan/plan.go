@@ -7,6 +7,7 @@ import (
 )
 
 const (
+	CurrentPolicyVersion       = 1
 	ActionKindRelocate         = "relocate"
 	ActionKindEnsureDir        = "ensure_dir"
 	ActionKindMoveAndRenameDir = "move_and_rename_dir"
@@ -32,13 +33,15 @@ type PlanAction struct {
 }
 
 type Plan struct {
-	TaskID         string           `json:"task_id"`
-	CreatedAt      string           `json:"created_at"`
-	TargetRootID   string           `json:"target_root_id"`
-	TargetParentID string           `json:"target_parent_id"`
-	Actions        []PlanAction     `json:"actions,omitempty"`
-	Skipped        []map[string]any `json:"skipped,omitempty"`
-	Diagnostics    map[string]any   `json:"diagnostics,omitempty"`
+	PolicyVersion     int              `json:"policy_version,omitempty"`
+	RequiresTMDBMatch bool             `json:"requires_tmdb_match,omitempty"`
+	TaskID            string           `json:"task_id"`
+	CreatedAt         string           `json:"created_at"`
+	TargetRootID      string           `json:"target_root_id"`
+	TargetParentID    string           `json:"target_parent_id"`
+	Actions           []PlanAction     `json:"actions,omitempty"`
+	Skipped           []map[string]any `json:"skipped,omitempty"`
+	Diagnostics       map[string]any   `json:"diagnostics,omitempty"`
 }
 
 func (p Plan) MarshalJSON() ([]byte, error) {

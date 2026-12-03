@@ -1,0 +1,102 @@
+name: LitePan 升级与候选镜像
+on:
+  schedule:
+    - cron: '17 19 * * *'
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  upstream:
+    if: >-
+      github.repository == 'morty626/LitePan' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: litepan-upstream-pr
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      candidate_ref: ${{ steps.sync.outputs.candidate_ref }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+      - name: 检查官方发布标签并创建升级 PR
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash .github/scripts/upstream-pr.sh
+
+  candidate:
+    needs: upstream
+    if: >-
+      always() && !cancelled() && github.repository == 'morty626/LitePan' &&
+      (github.event_name == 'push' || github.event_name == 'pull_request' ||
+       (needs.upstream.result == 'success' && needs.upstream.outputs.candidate_ref != ''))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GOFLAGS: -p=2
+    steps:
+      - name: 检出待验收的合并结果
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.upstream.outputs.candidate_ref || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+      - name: 验证回归用例存在并运行 Go 检查和竞态测试
+        run: |
+          bash .github/scripts/test-upstream-pr.sh
+          go test ./internal/mediaorganize/planner -list '^TestPlannerKeepsOdysseyInPlaceWithoutTMDBMatch$' | grep -Fx TestPlannerKeepsOdysseyInPlaceWithoutTMDBMatch
+          go test ./internal/mediaorganize/executor -list '^TestOrganizeThreeReleasePackagesExcludesAdvertisements$' | grep -Fx TestOrganizeThreeReleasePackagesExcludesAdvertisements
+          go vet ./...
+          make test
+      - name: 构建 linux/amd64 镜像及内嵌前端
+        id: image
+        run: |
+          git fetch --no-tags https://github.com/Ponphil/LitePan.git '+refs/tags/v*:refs/tags/v*'
+          version=$(git describe --tags --match 'v[0-9]*' --abbrev=0 HEAD)
+          rev=$(git rev-parse HEAD)
+          image="litepan-custom:$version-${rev:0:12}"
+          docker build --platform linux/amd64 --build-arg NPM_REGISTRY=https://registry.npmjs.org \
+            --build-arg GO_MODULE_PROXY=https://proxy.golang.org,direct \
+            --label "org.opencontainers.image.revision=$rev" -t "$image" .
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "artifact=litepan-linux-amd64-$version-${rev:0:12}" >> "$GITHUB_OUTPUT"
+      - name: 验证镜像启动并导出
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          cid=$(docker run -d --publish 127.0.0.1::5211 "$IMAGE")
+          trap 'docker rm -fv "$cid" >/dev/null' EXIT
+          address=$(docker port "$cid" 5211/tcp)
+          curl --fail --silent --show-error --retry 30 --retry-all-errors --retry-delay 1 \
+            --retry-max-time 60 --connect-timeout 2 --max-time 5 \
+            --output "$RUNNER_TEMP/health.json" "http://$address/api/health"
+          jq -e '.success and .data.status == "ok"' "$RUNNER_TEMP/health.json"
+          docker save "$IMAGE" | gzip -1 > "$RUNNER_TEMP/litepan.tar.gz"
+          echo "镜像 \`$IMAGE\` 已通过启动检查。下载 artifact，解压后运行 \`docker load -i litepan.tar.gz\`。" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.image.outputs.artifact }}
+          path: ${{ runner.temp }}/litepan.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

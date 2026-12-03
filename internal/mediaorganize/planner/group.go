@@ -31,6 +31,22 @@ type batchEntry struct {
 	specialLabel  string
 }
 
+// 目录只有在其媒体文件和子目录均由本组覆盖时，才适合随作品改名或搬走。
+func (p *Planner) coveredDirectories(items []batchEntry) map[string]bool {
+	covered := map[string]bool{}
+	members := map[string]int{}
+	for _, entry := range items {
+		for dir := entry.sourceDirID; dir != "" && dir != p.parentID; dir = p.scannedDirParents[dir] {
+			members[dir]++
+			if members[dir] != p.dirMemberCount[dir] {
+				break
+			}
+			covered[dir] = true
+		}
+	}
+	return covered
+}
+
 func (p *Planner) planBatch(entries []batchEntry, label string) error {
 	if len(entries) == 0 {
 		return nil
@@ -112,19 +128,21 @@ type bucketKey struct {
 func (p *Planner) groupEntries(entries []batchEntry) (map[groupKey][]batchEntry, []pendingSkip) {
 	groups := map[groupKey][]batchEntry{}
 	pending := make([]pendingSkip, 0)
-	scanEntries := make([]rules.ScanEntry, len(entries))
-	for i, e := range entries {
-		anc := e.ancestors
-		if len(anc) == 0 {
-			anc = nil
+	media := make([]batchEntry, 0, len(entries))
+	scanEntries := make([]rules.ScanEntry, 0, len(entries))
+	for _, e := range entries {
+		if rules.IsReleaseAdvertisement(e.item.Name) {
+			pending = append(pending, pendingSkip{item: e.item, reason: rules.ReleaseAdvertisementSkip})
+			continue
 		}
-		scanEntries[i] = rules.ScanEntry{FileName: e.item.Name, Ancestors: anc}
+		media = append(media, e)
+		scanEntries = append(scanEntries, rules.ScanEntry{FileName: e.item.Name, Ancestors: e.ancestors})
 	}
 	layout := rules.AnalyzeTVTreeLayout(scanEntries)
 	rangeLayouts := rules.AnalyzeEpisodeRangeLayouts(scanEntries)
-	bareNumberedTVDirs := analyzeBareNumberedTVDirs(entries)
+	bareNumberedTVDirs := analyzeBareNumberedTVDirs(media)
 
-	for _, raw := range entries {
+	for _, raw := range media {
 		entry := raw
 		if err := p.checkStop(); err != nil {
 			return groups, pending

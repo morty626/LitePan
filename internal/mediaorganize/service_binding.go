@@ -11,6 +11,7 @@ import (
 	"litepan/internal/mediaorganize/classification"
 	"litepan/internal/mediaorganize/moplan"
 	"litepan/internal/mediaorganize/planner"
+	"litepan/internal/mediaorganize/rules"
 	"litepan/internal/mediaorganize/tmdb"
 )
 
@@ -48,14 +49,20 @@ func (s *Service) ApplyBindingToPlan(ctx context.Context, taskID, groupUID, tmdb
 		mediaKind = selectedMediaKind
 	}
 	group.MediaKind = mediaKind
-
-	results, err := s.SearchTMDB(ctx, tmdbID, nil, "", mediaKind)
+	tmdbID, err = normalizeTMDBDetailID(tmdbID)
+	if err != nil {
+		return nil, err
+	}
+	results, err := s.SearchTMDB(ctx, "tmdb-"+tmdbID, nil, "", mediaKind)
 	if err != nil || len(results) == 0 {
 		return nil, domain.Errorf(domain.CodeDriverError, "未找到 TMDB 影片 %s", tmdbID)
 	}
 	var raw map[string]any
 	if err := json.Unmarshal(results[0], &raw); err != nil || len(raw) == 0 {
 		return nil, domain.Errorf(domain.CodeDriverError, "TMDB 影片信息解析失败")
+	}
+	if id, _, _, _ := rules.ExtractTMDBDisplayFields(raw, mediaKind); id != tmdbID {
+		return nil, domain.Errorf(domain.CodeDriverError, "TMDB 返回的作品 ID 与所选作品不符")
 	}
 
 	replanned, err := s.replanMatchedGroup(ctx, taskID, task, cfg, settingsDict, group, raw)
@@ -184,6 +191,8 @@ func bindingFillManualMatchGroup(group planner.ManualMatchGroup, entry map[strin
 	if len(group.SourceIDs) == 0 {
 		group.SourceIDs = bindingStringSlice(entry["source_ids"])
 	}
+	group.ScanDirID = stringFromAny(entry["scan_dir_id"])
+	group.ScanDirName = stringFromAny(entry["scan_dir_name"])
 	return group
 }
 
