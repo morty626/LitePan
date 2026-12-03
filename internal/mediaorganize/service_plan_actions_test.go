@@ -50,6 +50,19 @@ func TestApplyRejectsPlanPredatingRequiredTMDBMatch(t *testing.T) {
 	}
 }
 
+func TestApplyRequiresNewPreviewForOldAdvertisementPolicy(t *testing.T) {
+	const taskID = "old-ad-preview"
+	svc, _ := newPlanTestService(t, taskID)
+	if err := svc.savePlan(taskID, &Plan{TaskID: taskID, RequiresTMDBMatch: true, Actions: []PlanAction{
+		{ID: "a1", Kind: ActionKindRelocate, TargetName: "奥德赛.mkv", Metadata: map[string]any{"tmdb_id": "1368337"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ApplyTask(context.Background(), taskID); err == nil || !strings.Contains(err.Error(), "重新生成") {
+		t.Fatalf("expected stale policy rejection: %v", err)
+	}
+}
+
 func TestDeletePlanActionsOnlyRemovesEligibleAndSavesWhenNeeded(t *testing.T) {
 	const taskID = "plan-actions"
 	svc, _ := newPlanTestService(t, taskID)

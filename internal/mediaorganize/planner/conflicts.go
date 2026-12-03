@@ -214,39 +214,19 @@ func (p *Planner) detectTargetNameConflicts() {
 		targetsByDir[targetParentID] = append(targetsByDir[targetParentID], action)
 	}
 	for parentID, actions := range targetsByDir {
-		items, err := p.files.List(p.ctx, p.accountID, parentID, false)
+		items, err := p.listDir(parentID)
 		if err != nil {
 			p.log(fmt.Sprintf("[计划] 目标目录同名预检失败: %s - %v（执行时将再次检查）", parentID, err))
 			continue
 		}
-		nameIndex := map[string]string{}
-		for _, item := range items {
-			nameIndex[item.Name] = item.ID
-		}
-		claimed := map[string]*moplan.PlanAction{}
-		for _, action := range actions {
-			if action.Status == "done" || action.Status == "skipped" || action.Status == "failed" {
+		for _, conflict := range moplan.TargetNameConflicts(items, actions, p.overwriteExisting) {
+			action := conflict.Action
+			if conflict.SkipReason == "" {
 				continue
 			}
-			if prev := claimed[action.TargetName]; prev != nil {
-				action.Status = "skipped"
-				action.Error = fmt.Sprintf("另一项也将生成同名「%s」", action.TargetName)
-				p.addTargetConflictSkip(action, action.Error)
-				continue
-			}
-			existingID := nameIndex[action.TargetName]
-			if existingID != "" && existingID != action.SourceID {
-				if p.overwriteExisting {
-					action.Metadata = ensurePlanMeta(action.Metadata)
-					action.Metadata["_overwrite_target_id"] = existingID
-				} else {
-					action.Status = "skipped"
-					action.Error = "目标已存在同名（未开启覆盖）"
-					p.addTargetConflictSkip(action, action.Error)
-					continue
-				}
-			}
-			claimed[action.TargetName] = action
+			action.Status = "skipped"
+			action.Error = conflict.SkipReason
+			p.addTargetConflictSkip(action, action.Error)
 		}
 	}
 }
@@ -284,7 +264,7 @@ func (p *Planner) resolveExistingTargetParent(parentRef string) (string, bool) {
 }
 
 func (p *Planner) findExistingChild(parentID, name string, dirOnly bool) (string, error) {
-	items, err := p.files.List(p.ctx, p.accountID, parentID, false)
+	items, err := p.listDir(parentID)
 	if err != nil {
 		return "", err
 	}
@@ -334,84 +314,47 @@ func (p *Planner) tryWholeDirMoveOptimization() {
 	if p.actionType != "move" {
 		return
 	}
+	// 只有源目录的所有媒体都去同一落点时，才能用整搬代替逐文件移动。
+	byTarget := map[string]map[string]int{}
+	used := map[string]bool{}
+	for _, a := range p.actions {
+		if a.Status == "skipped" || a.Status == "failed" {
+			continue
+		}
+		if a.Kind == moplan.ActionKindMoveAndRenameDir {
+			used[a.SourceID] = true
+		}
+		if a.Kind != moplan.ActionKindRelocate || !strings.HasPrefix(a.TargetParentID, "ref:") {
+			continue
+		}
+		counts := byTarget[a.TargetParentID]
+		if counts == nil {
+			counts = map[string]int{}
+			byTarget[a.TargetParentID] = counts
+		}
+		counts[a.SourceParentID]++
+	}
 	for i := range p.actions {
 		a := &p.actions[i]
 		if a.Kind != moplan.ActionKindEnsureDir {
 			continue
 		}
-		if isWork, _ := a.Metadata["is_work_dir"].(bool); !isWork {
+		work, _ := a.Metadata["is_work_dir"].(bool)
+		season, _ := a.Metadata["is_season_dir"].(bool)
+		counts := byTarget["ref:"+a.ID]
+		if (!work && !season) || len(counts) != 1 {
 			continue
 		}
-		sdid := strMeta(aMetadata(a, "source_dir_id"), "")
-		if sdid == "" || sdid == p.parentID {
-			continue
-		}
-		hasRelocates := false
-		for _, fa := range p.actions {
-			if fa.Kind == moplan.ActionKindRelocate && fa.SourceParentID == sdid {
-				hasRelocates = true
-				break
-			}
-		}
-		if hasRelocates {
-			p.upgradeToWholeMove(a, sdid)
-		}
-	}
-
-	seasonDirActions := make([]*moplan.PlanAction, 0)
-	for i := range p.actions {
-		a := &p.actions[i]
-		if a.Kind != moplan.ActionKindEnsureDir {
-			continue
-		}
-		if isSeason, _ := a.Metadata["is_season_dir"].(bool); !isSeason {
-			continue
-		}
-		seasonDirActions = append(seasonDirActions, a)
-	}
-	for _, sa := range seasonDirActions {
-		targetRef := "ref:" + sa.ID
-		sourceDirs := map[string]struct{}{}
-		allFromSource := make([]*moplan.PlanAction, 0)
-		for i := range p.actions {
-			fa := &p.actions[i]
-			if fa.Kind != moplan.ActionKindRelocate || fa.TargetParentID != targetRef {
+		for sourceID, planned := range counts {
+			if sourceID == "" || sourceID == p.parentID || used[sourceID] || planned != p.dirMemberCount[sourceID] {
 				continue
 			}
-			allFromSource = append(allFromSource, fa)
-			if fa.SourceParentID != "" {
-				sourceDirs[fa.SourceParentID] = struct{}{}
+			if work && sourceID != strMeta(a.Metadata["source_dir_id"], "") {
+				continue
 			}
+			p.upgradeToWholeMove(a, sourceID)
+			used[sourceID] = true
 		}
-		if len(allFromSource) == 0 || len(sourceDirs) != 1 {
-			continue
-		}
-		var sdid string
-		for id := range sourceDirs {
-			sdid = id
-		}
-		if sdid == "" || sdid == p.parentID {
-			continue
-		}
-		alreadyUsed := false
-		for i := range p.actions {
-			a := &p.actions[i]
-			if a.Kind == moplan.ActionKindMoveAndRenameDir && a.SourceID == sdid {
-				alreadyUsed = true
-				break
-			}
-		}
-		if alreadyUsed {
-			continue
-		}
-		allTargets := map[string]struct{}{}
-		for _, fa := range allFromSource {
-			allTargets[fa.TargetParentID] = struct{}{}
-		}
-		if len(allTargets) != 1 {
-			continue
-		}
-		p.upgradeToWholeMove(sa, sdid)
 	}
 }
 

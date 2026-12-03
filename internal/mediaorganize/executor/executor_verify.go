@@ -181,7 +181,7 @@ func (e *Executor) plannedRelocateFileIDs(sourceDirID, targetRef string) map[str
 		if a.Kind != moplan.ActionKindRelocate || a.SourceParentID != sourceDirID {
 			continue
 		}
-		if e.plan.RequiresTMDBMatch && (a.TargetParentID != targetRef || a.Status == "skipped" || a.Status == "failed") {
+		if a.TargetParentID != targetRef || a.Status == "skipped" || a.Status == "failed" {
 			continue
 		}
 		if a.SourceID != "" {
@@ -203,7 +203,7 @@ func (e *Executor) plannedMetaSourceDirs() map[string]struct{} {
 	return out
 }
 
-func (e *Executor) canWholeDirMove(sourceID, sourceLabel, targetRef string, promotedFromTVTree bool) bool {
+func (e *Executor) canWholeDirMove(sourceID, sourceLabel, targetRef string) bool {
 	items, err := e.listDir(sourceID, true)
 	if err != nil {
 		e.log(fmt.Sprintf("[执行] 读取源目录失败 %s: %v，改用新建目录的方式", sourceLabel, err))
@@ -213,9 +213,6 @@ func (e *Executor) canWholeDirMove(sourceID, sourceLabel, targetRef string, prom
 	plannedMetaDirs := e.plannedMetaSourceDirs()
 	for _, item := range items {
 		if item.IsDir {
-			if promotedFromTVTree && !e.plan.RequiresTMDBMatch {
-				continue
-			}
 			e.log(fmt.Sprintf("[执行] 源目录「%s」含其它子目录，改用新建目录", sourceLabel))
 			return false
 		}

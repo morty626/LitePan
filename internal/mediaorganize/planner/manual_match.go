@@ -82,7 +82,7 @@ func (p *Planner) collectEntriesForManualMatch(group ManualMatchGroup) ([]batchE
 	if group.ScanDirID != "" {
 		return p.collectEntriesUnderDir(group.ScanDirID, group.ScanDirName)
 	}
-	items, err := p.listWithRetry(p.parentID, "根目录")
+	items, err := p.scanDir(p.parentID, "根目录")
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +96,7 @@ func (p *Planner) collectEntriesForManualMatch(group ManualMatchGroup) ([]batchE
 }
 
 func (p *Planner) collectEntriesUnderDir(dirID, dirName string) ([]batchEntry, error) {
-	items, err := p.listWithRetry(dirID, dirName)
+	items, err := p.scanDir(dirID, dirName)
 	if err != nil {
 		// 手动指定的目录读不到时直接报错。
 		return nil, err

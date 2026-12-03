@@ -129,6 +129,34 @@ func (*aliasTMDBStub) Lookup(context.Context, string, string) (json.RawMessage, 
 	return nil, nil
 }
 
+func (*aliasTMDBStub) LookupWithAppend(context.Context, string, string, ...string) (json.RawMessage, error) {
+	return json.RawMessage(`{"id":37854,"alternative_titles":{"results":[{"title":"海贼王"}]}}`), nil
+}
+
+type odysseySearchStub struct{ aliasTMDBStub }
+
+func (*odysseySearchStub) Search(context.Context, string, *int, string) ([]json.RawMessage, error) {
+	return []json.RawMessage{
+		json.RawMessage(`{"id":1,"title":"The Other Film","release_date":"2026-01-01"}`),
+		json.RawMessage(`{"id":1368337,"title":"奥德赛","original_title":"The Odyssey","release_date":"2026-07-17"}`),
+	}, nil
+}
+
+func TestTMDBChecksIdentityBeforeAcceptingSearchOrderOrYear(t *testing.T) {
+	p := New(context.Background(), nil, 1, TaskConfig{}, nil, "test", &odysseySearchStub{}, nil, nil, nil)
+	year := 2026
+	for _, tt := range []struct{ q, want string }{{"The Odyssey", "1368337"}, {"完全无关的片名", ""}, {"T", ""}} {
+		hit, err := p.tmdbTryMatch(tt.q, &year, "movie")
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _, _, _ := rules.ExtractTMDBDisplayFields(hit.raw, "movie")
+		if id != tt.want {
+			t.Errorf("query %q selected %q, want %q", tt.q, id, tt.want)
+		}
+	}
+}
+
 func (*aliasTMDBStub) FetchTVSeasons(context.Context, string) ([]json.RawMessage, error) {
 	return nil, nil
 }
@@ -267,5 +295,42 @@ func TestMatchTMDBForGroupDoesNotFallbackWhenSeasonEvidenceConflicts(t *testing.
 	}
 	if result.tmdbID != "" {
 		t.Fatalf("所有候选都没有 Season 02 (2025) 时应留待人工匹配，不应仅凭同年命中: %+v", result)
+	}
+}
+
+func TestOrganizerAcceptsOnlyConfirmedAlternativeTitle(t *testing.T) {
+	year := 1999
+	p := New(context.Background(), nil, 1, TaskConfig{}, nil, "test", &aliasTMDBStub{}, nil, nil, nil)
+	search := []map[string]any{{"id": 37854, "name": "航海王", "original_name": "ワンピース", "first_air_date": "1999-10-20"}}
+	for _, tc := range []struct {
+		query string
+		want  bool
+	}{{"海贼王", true}, {"完全不相关的作品", false}} {
+		hit, err := p.confirmSearchResult(search, tc.query, &year, "tv")
+		if err != nil || (hit.raw != nil) != tc.want {
+			t.Errorf("%q: hit=%v err=%v", tc.query, hit, err)
+		}
+	}
+	search = append(search, map[string]any{"id": 99, "name": "航海王", "first_air_date": "1999-04-01"})
+	if hit, err := p.confirmSearchResult(search, "航海王", &year, "tv"); err != nil || hit.raw != nil || !hit.ambiguous || len(hit.candidates) != 2 {
+		t.Fatalf("ambiguous exact title: hit=%v err=%v", hit, err)
+	}
+}
+
+func TestSourceIDsMustAgreeWithinTheWorkBoundary(t *testing.T) {
+	key := groupKey{mediaKind: "movie", title: "Movie", dirID: "movie", dirName: "Movie"}
+	entry := batchEntry{item: domain.FileItem{ID: "one", Name: "Movie {tmdb-10}.mkv"}, sourceDirID: "movie",
+		ancestors: []rules.Ancestor{{ID: "series", Name: "Series {tmdb-99}"}, {ID: "movie", Name: "Movie"}}}
+	if id, conflict := groupTMDBID(key, []batchEntry{entry}); id != "10" || conflict {
+		t.Fatalf("nested movie ID = %q conflict=%t", id, conflict)
+	}
+	other := entry
+	other.item = domain.FileItem{ID: "two", Name: "Movie {tmdb-11}.mkv"}
+	p := New(context.Background(), nil, 1, TaskConfig{ActionType: "move", UseTMDB: true}, nil, "id-conflict", nil, nil, nil, nil)
+	if err := p.planGroup(key, []batchEntry{entry, other}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.actions) != 0 || len(p.needsMatch) != 1 || len(p.skippedItems) != 2 {
+		t.Fatalf("conflicting IDs produced actions: %+v; skipped=%+v", p.actions, p.skippedItems)
 	}
 }

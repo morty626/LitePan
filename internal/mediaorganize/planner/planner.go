@@ -35,6 +35,7 @@ type Planner struct {
 	scanFailures      []map[string]any
 	diagnostics       map[string]any
 	scannedDirs       int
+	refreshedDirs     map[string]struct{}
 	scannedDirNames   map[string]string
 	scannedDirParents map[string]string
 	dirMemberCount    map[string]int
@@ -111,6 +112,7 @@ func New(
 		actions:           make([]moplan.PlanAction, 0),
 		skippedItems:      make([]map[string]any, 0),
 		diagnostics:       map[string]any{"groups": []map[string]any{}},
+		refreshedDirs:     map[string]struct{}{},
 		scannedDirNames:   map[string]string{},
 		scannedDirParents: map[string]string{},
 		dirMemberCount:    map[string]int{},
@@ -287,6 +289,7 @@ func (p *Planner) finalize() *moplan.Plan {
 		p.log(fmt.Sprintf("[计划] 已扫描 %d 个目录，未发现可整理的媒体文件（请确认目标目录选对了、且里面确实有视频文件）", p.scannedDirs))
 	}
 	return &moplan.Plan{
+		PolicyVersion:     moplan.CurrentPolicyVersion,
 		TaskID:            p.taskID,
 		RequiresTMDBMatch: p.useTMDB,
 		CreatedAt:         time.Now().Format("2006-01-02 15:04:05"),
@@ -328,6 +331,9 @@ func (p *Planner) add(action moplan.PlanAction) moplan.PlanAction {
 }
 
 func (p *Planner) skip(item domain.FileItem, reason string) {
+	if reason == rules.ReleaseAdvertisementSkip {
+		p.log(fmt.Sprintf("[计划] 跳过发行站广告：%s", item.Name))
+	}
 	p.skippedItems = append(p.skippedItems, map[string]any{
 		"file_id":   item.ID,
 		"file_name": item.Name,
@@ -353,7 +359,7 @@ func (p *Planner) isCategoryDir(name string, items []domain.FileItem) bool {
 	rangeDirs := 0
 	workDirs := 0
 	for _, item := range items {
-		if p.isMedia(item) {
+		if p.isMedia(item) && !rules.IsReleaseAdvertisement(item.Name) {
 			directMedia++
 		}
 		if item.IsDir {
@@ -381,12 +387,21 @@ func (p *Planner) isCategoryDir(name string, items []domain.FileItem) bool {
 	return workDirs >= 2 && float64(workDirs)/float64(childDirs) >= 0.5
 }
 
-// listWithRetry 列出目录内容，失败时返回错误，不要吞掉退化成空列表。
-func (p *Planner) listWithRetry(dirID, label string) ([]domain.FileItem, error) {
+// listDir 每次规划首次读取目录时刷新缓存。
+func (p *Planner) listDir(dirID string) ([]domain.FileItem, error) {
+	_, refreshed := p.refreshedDirs[dirID]
+	items, err := p.files.List(p.ctx, p.accountID, dirID, !refreshed)
+	if err == nil && !refreshed {
+		p.refreshedDirs[dirID] = struct{}{}
+	}
+	return items, err
+}
+
+func (p *Planner) scanDir(dirID, label string) ([]domain.FileItem, error) {
 	if err := p.checkStop(); err != nil {
 		return nil, err
 	}
-	items, err := p.files.List(p.ctx, p.accountID, dirID, false)
+	items, err := p.listDir(dirID)
 	if err != nil {
 		if label == "" {
 			label = "目录"
@@ -394,15 +409,13 @@ func (p *Planner) listWithRetry(dirID, label string) ([]domain.FileItem, error) 
 		return nil, fmt.Errorf("%s(%s): %w", label, dirID, err)
 	}
 	p.scannedDirs++
-	if p.useTMDB {
-		count := 0
-		for _, item := range items {
-			if item.IsDir || p.isMedia(item) {
-				count++
-			}
+	count := 0
+	for _, item := range items {
+		if item.IsDir || p.isMedia(item) {
+			count++
 		}
-		p.dirMemberCount[dirID] = count
 	}
+	p.dirMemberCount[dirID] = count
 	if p.scannedDirs%5 == 0 {
 		p.emitProgress()
 	}
@@ -423,7 +436,7 @@ func (p *Planner) recordScanFailure(dirID, label string, err error) {
 }
 
 func (p *Planner) scanAndPlan(rootID string) error {
-	items, err := p.listWithRetry(rootID, "根目录")
+	items, err := p.scanDir(rootID, "根目录")
 	if err != nil {
 		// 根目录读不到时直接报错，不产出空计划。
 		return domain.Errorf(domain.CodeDriverError, "扫描整理目录失败，请确认账号状态正常、目录仍然存在：%v", err)
@@ -466,7 +479,7 @@ func (p *Planner) walkForBatches(dirID string, ancestors []rules.Ancestor) error
 	if len(ancestors) > 0 {
 		dirName = ancestors[len(ancestors)-1].Name
 	}
-	items, err := p.listWithRetry(dirID, dirName)
+	items, err := p.scanDir(dirID, dirName)
 	if err != nil {
 		p.recordScanFailure(dirID, dirName, err)
 		return nil
@@ -533,7 +546,7 @@ func (p *Planner) collectDescendants(dirID string, ancestors []rules.Ancestor, o
 	if len(ancestors) > 0 {
 		dirName = ancestors[len(ancestors)-1].Name
 	}
-	items, err := p.listWithRetry(dirID, dirName)
+	items, err := p.scanDir(dirID, dirName)
 	if err != nil {
 		p.recordScanFailure(dirID, dirName, err)
 		return nil
@@ -574,7 +587,7 @@ func cloneAncestors(in []rules.Ancestor) []rules.Ancestor {
 
 var shortTitleRe = regexp.MustCompile(`^[A-Za-z0-9._\-]{1,6}$`)
 
-func (p *Planner) isLowConfidenceGroup(key groupKey, items []batchEntry) bool {
+func (p *Planner) isLowConfidenceGroup(key groupKey, items []batchEntry, sourceID string) bool {
 	title := strings.TrimSpace(key.title)
 	if title == "" {
 		return true
@@ -593,7 +606,7 @@ func (p *Planner) isLowConfidenceGroup(key groupKey, items []batchEntry) bool {
 			return false
 		}
 	}
-	if p.findExistingTMDBIDInGroup(items) != "" {
+	if sourceID != "" {
 		return false
 	}
 	if shortTitleRe.MatchString(title) {
