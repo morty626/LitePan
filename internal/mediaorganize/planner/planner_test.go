@@ -2429,3 +2429,38 @@ func TestQuickOrganizeRecognizesShowWithNumberedEpisodes(t *testing.T) {
 		})
 	}
 }
+
+type mixedTaggedShowLookup struct{ mockTMDB }
+
+func (*mixedTaggedShowLookup) Lookup(_ context.Context, id, mediaType string) (json.RawMessage, error) {
+	if mediaType == "tv" {
+		return json.RawMessage(fmt.Sprintf(`{"id":%s,"name":"测试剧","first_air_date":"2026-01-01"}`, id)), nil
+	}
+	if id == "101" {
+		return nil, tmdb.ErrNotFound
+	}
+	return nil, context.DeadlineExceeded
+}
+
+func TestConflictingEpisodesStayTogetherWhenOneTypeLookupTimesOut(t *testing.T) {
+	fs := &mockFS{dirs: map[string][]domain.FileItem{
+		"root":   {{ID: "show", Name: "测试剧 (2026)", IsDir: true}},
+		"show":   {{ID: "ep1", Name: "S01E01 {tmdb-101}.mkv"}, {ID: "ep2", Name: "S01E02 {tmdb-202}.mkv"}},
+		"target": {},
+	}}
+	p := planner.New(t.Context(), fs, 1, planner.TaskConfig{
+		TargetDirectoryID: "root", TargetRootID: "target", ActionType: "move", MediaType: "auto", UseTMDB: true, Recursive: true,
+	}, planner.Settings{"mo_tmdb_api_key": "test-key", "mo_tmdb_request_interval_ms": 1}, "mixed-lookup", &mixedTaggedShowLookup{}, nil, nil, nil)
+	plan, err := p.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, _ := plan.Diagnostics["needs_match"].([]map[string]any)
+	if len(plan.Actions) != 0 || len(plan.Skipped) != 2 || len(pending) != 1 {
+		t.Fatalf("冲突剧集应整组保留原位，actions=%v skipped=%v pending=%v", plan.Actions, plan.Skipped, pending)
+	}
+	ids, _ := pending[0]["source_ids"].([]string)
+	if len(ids) != 2 || !strings.Contains(fmt.Sprint(pending[0]["reason"]), "编号不一致") {
+		t.Fatalf("手动匹配必须同时包含两集并提示编号冲突: %+v", pending)
+	}
+}

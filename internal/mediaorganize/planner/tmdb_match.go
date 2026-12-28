@@ -80,14 +80,14 @@ func (p *Planner) lookupTaggedTMDB(id, mediaType string) taggedTMDBLookup {
 	return result
 }
 
-func (p *Planner) resolveTaggedGroupType(key, tvKey groupKey, entry batchEntry, parsedFile rules.ParsedMedia) groupKey {
+func (p *Planner) resolveTaggedGroupType(key, tvKey groupKey, entry batchEntry, parsedFile rules.ParsedMedia) (groupKey, string) {
 	id, name, fromFile := taggedTMDBName(entry)
 	if id == "" || p.isAlreadyOrganizedRenameGroup(key, []batchEntry{entry}, id) {
-		return key
+		return key, ""
 	}
 	movie := p.lookupTaggedTMDB(id, "movie")
 	if p.checkStop() != nil {
-		return key
+		return key, ""
 	}
 	tv := p.lookupTaggedTMDB(id, "tv")
 	movieFound, tvFound := movie.tmdbID != "", tv.tmdbID != ""
@@ -107,18 +107,18 @@ func (p *Planner) resolveTaggedGroupType(key, tvKey groupKey, entry batchEntry, 
 		case tvScore > movieScore:
 			mediaKind = "tv"
 		case key.mediaKind != "tv":
-			key.tmdbTypeIssue = "无法确认指定 TMDB ID 是电影还是剧集，请手动匹配"
+			return key, "无法确认指定 TMDB ID 是电影还是剧集，请手动匹配"
 		}
 	case movieFound || tvFound || movie.notFound != tv.notFound:
-		key.tmdbTypeIssue = "TMDB 暂时无法确认指定 ID 的媒体类型，请稍后重试"
+		return key, "TMDB 暂时无法确认指定 ID 的媒体类型，请稍后重试"
 	}
 	if mediaKind == "tv" {
-		return tvKey
+		return tvKey, ""
 	}
 	if mediaKind == "movie" && key.mediaKind == "tv" {
-		return movieGroupKey(entry.ancestors, entry.fileParsed, false, "")
+		return movieGroupKey(entry.ancestors, entry.fileParsed, false, ""), ""
 	}
-	return key
+	return key, ""
 }
 
 func taggedTMDBIdentity(name string, fromFile bool, parsedFile, merged rules.ParsedMedia) rules.ParsedMedia {

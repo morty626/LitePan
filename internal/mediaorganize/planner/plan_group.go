@@ -84,12 +84,17 @@ func (p *Planner) resolveGroupMatch(
 		}
 		return tmdbMatchResult{}, false, nil
 	}
-	if knownMatch == nil && key.tmdbTypeIssue != "" {
-		p.recordNeedsMatch(key, items, key.tmdbTypeIssue, nil)
-		for _, entry := range items {
-			p.skip(entry.item, key.tmdbTypeIssue)
+	if knownMatch == nil {
+		for _, item := range items {
+			if item.tmdbTypeIssue == "" {
+				continue
+			}
+			p.recordNeedsMatch(key, items, item.tmdbTypeIssue, nil)
+			for _, entry := range items {
+				p.skip(entry.item, item.tmdbTypeIssue)
+			}
+			return tmdbMatchResult{}, false, nil
 		}
-		return tmdbMatchResult{}, false, nil
 	}
 
 	var tmdbInfo tmdbMatchResult

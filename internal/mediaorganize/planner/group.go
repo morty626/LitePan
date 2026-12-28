@@ -9,17 +9,16 @@ import (
 )
 
 type groupKey struct {
-	mediaKind     string
-	dirID         string
-	dirName       string
-	title         string
-	year          int
-	hasYear       bool
-	season        int
-	hasSeason     bool
-	episode       int
-	hasEpisode    bool
-	tmdbTypeIssue string
+	mediaKind  string
+	dirID      string
+	dirName    string
+	title      string
+	year       int
+	hasYear    bool
+	season     int
+	hasSeason  bool
+	episode    int
+	hasEpisode bool
 }
 
 type batchEntry struct {
@@ -31,6 +30,8 @@ type batchEntry struct {
 	partLabel            string
 	specialLabel         string
 	standaloneMovieDirID string
+	// 查询状态只影响处理决策，不能拆散同一作品的文件，绕过整组编号校验。
+	tmdbTypeIssue string
 }
 
 // 目录只有在其媒体文件和子目录均由本组覆盖时，才适合随作品改名或搬走。
@@ -212,7 +213,7 @@ func (p *Planner) groupEntries(entries []batchEntry, resolveTMDBType bool) (map[
 			key = movieGroupKey(ancestors, fileParsed, forceMovie, nestedMovieID)
 		}
 		if resolveTMDBType && p.taskMediaType == "auto" && p.useTMDB && p.tmdbAvailable {
-			key = p.resolveTaggedGroupType(key, tvKey, entry, rawFileParsed)
+			key, entry.tmdbTypeIssue = p.resolveTaggedGroupType(key, tvKey, entry, rawFileParsed)
 		}
 		if key.mediaKind == "tv" && rules.IsAmbiguousRootTVScatter(ancestors, layout, showDirID) {
 			pending = append(pending, pendingSkip{
