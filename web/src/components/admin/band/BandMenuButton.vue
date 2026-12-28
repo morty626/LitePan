@@ -4,25 +4,26 @@ import AppDropdown from "@/components/base/AppDropdown.vue";
 import SvgIcon from "@/components/icons/SvgIcon.vue";
 import type { DropdownMenuItem } from "@/types/menu";
 
-/**
- * 面板收起后的入口：☰ 只在面板被移除时出现，点开是两项——打开面板 / 打开设置。
- * 面板展开时不显示它：面板里的「设置」大字就是设置入口，不重复摆一个。
- */
 const props = withDefaults(
   defineProps<{
-    /** 「打开XX设置」这一项的文案，由所在页面决定（只显示本页自己的设置）。 */
+    panelHidden: boolean;
     settingsLabel?: string;
+    showSettings?: boolean;
   }>(),
-  { settingsLabel: "打开设置" },
+  { settingsLabel: "打开设置", showSettings: true },
 );
 
 const emit = defineEmits<{ "show-panel": []; "open-settings": [] }>();
 
-// AppMenuPanel 只对 type === "action" 的项派发 select，这里需显式声明。
-const items = computed<DropdownMenuItem[]>(() => [
-  { key: "show-panel", label: "打开信息面板", type: "action" },
-  { key: "open-settings", label: props.settingsLabel, type: "action" },
-]);
+const items = computed<DropdownMenuItem[]>(() => {
+  const list: DropdownMenuItem[] = [
+    { key: "show-panel", label: "打开信息面板", type: "action" },
+  ];
+  if (props.showSettings) {
+    list.push({ key: "open-settings", label: props.settingsLabel, type: "action" });
+  }
+  return list;
+});
 
 function onSelect(key: string) {
   if (key === "show-panel") emit("show-panel");
@@ -31,13 +32,21 @@ function onSelect(key: string) {
 </script>
 
 <template>
-  <AppDropdown :items="items" trigger="click" align="center" :min-width="0" density="compact" @select="onSelect">
+  <AppDropdown
+    v-if="panelHidden"
+    :items="items"
+    align="center"
+    :min-width="0"
+    density="compact"
+    @select="onSelect"
+  >
     <template #trigger="{ open, toggle }">
       <button
         type="button"
         class="band-menu-btn"
         :class="{ 'band-menu-btn--open': open }"
         :aria-expanded="open"
+        aria-haspopup="menu"
         aria-label="信息面板"
         title="信息面板"
         @click.stop="toggle"

@@ -6,39 +6,10 @@
   overflow: hidden;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 768px) {
   .admin-panel-table-wrap {
     overflow-x: auto;
   }
-}
-
-.admin-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-
-.admin-table th,
-.admin-table td {
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--border-soft);
-  text-align: left;
-  vertical-align: middle;
-}
-
-.admin-table th {
-  color: var(--text-muted);
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.admin-table tbody tr:hover {
-  background: color-mix(in srgb, var(--brand) 6%, transparent);
-}
-
-.admin-table__actions {
-  text-align: center;
-  white-space: nowrap;
 }
 
 .admin-table__action-btn {

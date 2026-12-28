@@ -13,11 +13,12 @@ import type { MediaOrganizeTask } from "@/api/mediaOrganize";
 import type { NotificationItem } from "@/api/notifications";
 import type { Account } from "@/api/types";
 import type { StrmTask } from "@/api/strm";
-import SectionTabBar from "@/components/admin/SectionTabBar.vue";
+import AppTabBar from "@/components/base/AppTabBar.vue";
 import AppCardActionButton from "@/components/base/AppCardActionButton.vue";
 // 日志面板非默认 tab，按需加载,减小仪表盘首包。
 const SystemLogs = defineAsyncComponent(() => import("@/components/admin/SystemLogs.vue"));
 import { useSectionTabRoute } from "@/composables/useSectionTabRoute";
+import { getAdminPageTabs } from "@/config/adminMenu";
 import { useAdminPageLoading } from "@/composables/useAdminLoadingBar";
 import { toast } from "@/composables/useToast";
 import { formatRelativeTimeAgo, formatSize } from "@/utils/format";
@@ -29,10 +30,7 @@ const LOGS_TAB = "logs";
 const OVERVIEW_CACHE_KEY = "litepan:dashboard:overview:v1";
 const VALID_TABS = [OVERVIEW_TAB, LOGS_TAB] as const;
 
-const tabs = [
-  { key: OVERVIEW_TAB, label: "运行概况" },
-  { key: LOGS_TAB, label: "系统日志" },
-];
+const tabs = getAdminPageTabs("dashboard");
 
 const { activeTab, setActiveTab } = useSectionTabRoute(OVERVIEW_TAB, VALID_TABS);
 const logPresetLevel = ref<string | number>("");
@@ -221,7 +219,7 @@ const taskSummaries = computed(() => [
 ]);
 
 const organizeTaskDetail = computed(() => {
-  const failed = organizeTasks.value.filter((task) => (task.last_run_result?.failed ?? 0) > 0).length;
+  const failed = organizeTasks.value.filter(({ last_run_result: r }) => r?.failed || r?.scan_failed_dirs).length;
   if (failed > 0) return `${failed} 个任务最近有失败项`;
   const renamed = organizeTasks.value.reduce((sum, task) => sum + (task.last_run_result?.renamed ?? 0), 0);
   return renamed > 0 ? `最近整理 ${renamed} 个条目` : "可预览后手动确认执行";
@@ -419,7 +417,7 @@ onMounted(() => {
 
 <template>
   <div class="dashboard-page admin-tabbed-page">
-    <SectionTabBar :model-value="activeTab" :tabs="tabs" @update:model-value="setActiveTab" />
+    <AppTabBar :model-value="activeTab" :tabs="tabs" @update:model-value="setActiveTab" />
 
     <div v-if="activeTab === OVERVIEW_TAB && !loading" class="dashboard-overview">
       <section class="ov-board" aria-label="运行概况" :class="`ov-board--${systemStatus.tone}`">
@@ -991,18 +989,6 @@ onMounted(() => {
   }
 }
 @media (max-width: 760px) {
-  .dashboard-layout {
-    grid-template-columns: 1fr;
-  }
-
-  .hero-metric {
-    min-width: 0;
-    padding: 10px 12px;
-    border-left: 0;
-    border-radius: var(--radius-sm);
-    background: var(--surface-sunken);
-  }
-
   .account-row {
     grid-template-columns: 42px minmax(0, 1fr);
   }

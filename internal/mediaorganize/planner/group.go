@@ -22,13 +22,16 @@ type groupKey struct {
 }
 
 type batchEntry struct {
-	item          domain.FileItem
-	sourceDirID   string
-	sourceDirName string
-	fileParsed    rules.ParsedMedia
-	ancestors     []rules.Ancestor
-	partLabel     string
-	specialLabel  string
+	item                 domain.FileItem
+	sourceDirID          string
+	sourceDirName        string
+	fileParsed           rules.ParsedMedia
+	ancestors            []rules.Ancestor
+	partLabel            string
+	specialLabel         string
+	standaloneMovieDirID string
+	// 查询状态只影响处理决策，不能拆散同一作品的文件，绕过整组编号校验。
+	tmdbTypeIssue string
 }
 
 // 目录只有在其媒体文件和子目录均由本组覆盖时，才适合随作品改名或搬走。
@@ -36,12 +39,19 @@ func (p *Planner) coveredDirectories(items []batchEntry) map[string]bool {
 	covered := map[string]bool{}
 	members := map[string]int{}
 	for _, entry := range items {
-		for dir := entry.sourceDirID; dir != "" && dir != p.parentID; dir = p.scannedDirParents[dir] {
+		for dir := entry.sourceDirID; dir != ""; dir = p.scannedDirParents[dir] {
+			// 快捷整理允许改名所选作品本身，但不向上处理它的父目录。
+			if dir == p.parentID && p.cfg.SourceParentID == "" {
+				break
+			}
 			members[dir]++
 			if members[dir] != p.dirMemberCount[dir] {
 				break
 			}
 			covered[dir] = true
+			if dir == p.parentID {
+				break
+			}
 		}
 	}
 	return covered
@@ -61,7 +71,10 @@ func (p *Planner) planBatch(entries []batchEntry, label string) error {
 		p.processedBatches, label, len(entries), p.scannedDirs, p.scannedFiles))
 	p.emitProgress()
 
-	groups, pendingSkips := p.groupEntries(entries)
+	groups, pendingSkips := p.groupEntries(entries, true)
+	if err := p.checkStop(); err != nil {
+		return err
+	}
 	for _, ps := range pendingSkips {
 		p.skip(ps.item, ps.reason)
 	}
@@ -125,7 +138,7 @@ type bucketKey struct {
 	ext    string
 }
 
-func (p *Planner) groupEntries(entries []batchEntry) (map[groupKey][]batchEntry, []pendingSkip) {
+func (p *Planner) groupEntries(entries []batchEntry, resolveTMDBType bool) (map[groupKey][]batchEntry, []pendingSkip) {
 	groups := map[groupKey][]batchEntry{}
 	pending := make([]pendingSkip, 0)
 	media := make([]batchEntry, 0, len(entries))
@@ -140,14 +153,16 @@ func (p *Planner) groupEntries(entries []batchEntry) (map[groupKey][]batchEntry,
 	}
 	layout := rules.AnalyzeTVTreeLayout(scanEntries)
 	rangeLayouts := rules.AnalyzeEpisodeRangeLayouts(scanEntries)
-	bareNumberedTVDirs := analyzeBareNumberedTVDirs(media)
+	var bareNumberedTVDirs map[string]bool
+	if p.taskMediaType == "auto" {
+		bareNumberedTVDirs = analyzeBareNumberedTVDirs(media)
+	}
 
-	for _, raw := range media {
-		entry := raw
+	for _, entry := range media {
 		if err := p.checkStop(); err != nil {
 			return groups, pending
 		}
-		ancestors := cloneAncestors(entry.ancestors)
+		ancestors := entry.ancestors
 		rawFileParsed, dirParsed, fileParsed := parseGroupFile(entry.item.Name, ancestors)
 		var rangeOK bool
 		fileParsed, rangeOK = rules.ApplyEpisodeRangeLayout(fileParsed, entry.item.Name, ancestors, rangeLayouts)
@@ -166,7 +181,6 @@ func (p *Planner) groupEntries(entries []batchEntry) (map[groupKey][]batchEntry,
 			entry.sourceDirName = ""
 		}
 		entry.fileParsed = fileParsed
-		entry.ancestors = ancestors
 		entry.partLabel = rules.ExtractPartLabel(entry.item.Name)
 		entry.specialLabel = rules.ExtractSpecialLabel(entry.item.Name)
 
@@ -187,24 +201,26 @@ func (p *Planner) groupEntries(entries []batchEntry) (map[groupKey][]batchEntry,
 		hasEpisodeIdentity := fileParsed.Episode != nil || rules.HasExplicitSeasonToken(entry.item.Name) || showIdentity
 		nestedMovieID, _ := rules.FindNearestStandaloneMovieDir(ancestors)
 		forceMovie := !hasEpisodeIdentity && (nestedMovieID != "" || shouldPreferStructuredMovieDir(rawFileParsed, dirParsed, ancestors, entry.item.Name))
+		if forceMovie {
+			entry.standaloneMovieDirID = nestedMovieID
+		}
 		isTV := !forceMovie && (p.taskMediaType == "tv" ||
 			(p.taskMediaType == "auto" && (tvRule.Matched || showIdentity || bareNumberedTVDirs[entry.sourceDirID])))
 
-		var key groupKey
-		if isTV {
-			if showDirID == "" {
-				showDirID, showDirName, showParsed = rules.PickTVShowInfo(ancestors, fileParsed)
-			}
-			if rules.IsAmbiguousRootTVScatter(ancestors, layout, showDirID) {
-				pending = append(pending, pendingSkip{
-					item:   entry.item,
-					reason: "检测到多季子目录，根目录散落文件无法确定季号，请移入对应季文件夹",
-				})
-				continue
-			}
-			key = tvGroupKey(showDirID, showDirName, showParsed, fileParsed)
-		} else {
+		tvKey := tvGroupKey(showDirID, showDirName, showParsed, fileParsed)
+		key := tvKey
+		if !isTV {
 			key = movieGroupKey(ancestors, fileParsed, forceMovie, nestedMovieID)
+		}
+		if resolveTMDBType && p.taskMediaType == "auto" && p.useTMDB && p.tmdbAvailable {
+			key, entry.tmdbTypeIssue = p.resolveTaggedGroupType(key, tvKey, entry, rawFileParsed)
+		}
+		if key.mediaKind == "tv" && rules.IsAmbiguousRootTVScatter(ancestors, layout, showDirID) {
+			pending = append(pending, pendingSkip{
+				item:   entry.item,
+				reason: "检测到多季子目录，根目录散落文件无法确定季号，请移入对应季文件夹",
+			})
+			continue
 		}
 		groups[key] = append(groups[key], entry)
 	}
@@ -213,28 +229,21 @@ func (p *Planner) groupEntries(entries []batchEntry) (map[groupKey][]batchEntry,
 
 func parseGroupFile(fileName string, ancestors []rules.Ancestor) (rawFileParsed, dirParsed, fileParsed rules.ParsedMedia) {
 	rawFileParsed = rules.NormalizeParsedMedia(rules.ParseFilenameStrict(fileName))
-	fileParsed = rawFileParsed
-	rootParsed := rules.ParsedMedia{}
-	nonSpecial := make([]rules.Ancestor, 0, len(ancestors))
-	for _, anc := range ancestors {
-		if rules.IsGenericMediaDir(anc.Name) || rules.IsSeasonDirName(anc.Name) || rules.IsEpisodeRangeDirName(anc.Name) {
+	var rootParsed rules.ParsedMedia
+	for i, found := len(ancestors)-1, false; i >= 0; i-- {
+		name := ancestors[i].Name
+		if rules.IsGenericMediaDir(name) || rules.IsSeasonDirName(name) || rules.IsEpisodeRangeDirName(name) ||
+			rules.IsCollectionContainerDir(name) || rules.IsSpecialContentDirName(name) {
 			continue
 		}
-		if rules.IsCollectionContainerDir(anc.Name) {
-			continue
+		parsed := rules.NormalizeParsedMedia(rules.ParseDirName(name))
+		if found {
+			rootParsed = parsed
+			break
 		}
-		if rules.IsSpecialContentDirName(anc.Name) {
-			continue
-		}
-		nonSpecial = append(nonSpecial, anc)
+		dirParsed, found = parsed, true
 	}
-	if len(nonSpecial) > 0 {
-		dirParsed = rules.NormalizeParsedMedia(rules.ParseDirName(nonSpecial[len(nonSpecial)-1].Name))
-	}
-	if len(nonSpecial) >= 2 {
-		rootParsed = rules.NormalizeParsedMedia(rules.ParseDirName(nonSpecial[len(nonSpecial)-2].Name))
-	}
-	fileParsed = rules.MergeThreeLayerParsed(fileParsed, dirParsed, rootParsed)
+	fileParsed = rules.MergeThreeLayerParsed(rawFileParsed, dirParsed, rootParsed)
 	fileParsed = rules.PrepareTVFileParsed(fileParsed, ancestors)
 	return rawFileParsed, dirParsed, fileParsed
 }
@@ -353,17 +362,22 @@ func analyzeBareNumberedTVDirs(entries []batchEntry) map[string]bool {
 
 	result := make(map[string]bool)
 	for dirID, episodes := range episodesByDir {
-		for episode := range episodes {
-			if _, ok := episodes[episode+1]; !ok {
-				continue
-			}
-			if _, ok := episodes[episode+2]; ok {
-				result[dirID] = true
-				break
-			}
+		if hasConsecutiveEpisodes(episodes) {
+			result[dirID] = true
 		}
 	}
 	return result
+}
+
+func hasConsecutiveEpisodes(episodes map[int]struct{}) bool {
+	for episode := range episodes {
+		_, next := episodes[episode+1]
+		_, after := episodes[episode+2]
+		if next && after {
+			return true
+		}
+	}
+	return false
 }
 
 func attachSingleTVWorkRoot(groups map[groupKey][]batchEntry) map[groupKey][]batchEntry {

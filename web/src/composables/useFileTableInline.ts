@@ -21,6 +21,7 @@ export function useFileTableInline(options: {
   createFolderRequest: Ref<number>;
   // 外部（批量删除/移动/复制）下发的行内操作状态，与内部重命名/单删状态合并展示。
   externalRowOps?: Ref<Record<string, FileRowOperation> | undefined>;
+  organizeDirectory: (file: FileItem) => void;
   renameFile: (file: FileItem, newName: string) => Promise<boolean>;
   createFolder: (name: string) => Promise<boolean>;
   deleteFile: (file: FileItem, hooks?: DeleteFileHooks) => Promise<boolean>;
@@ -31,8 +32,6 @@ export function useFileTableInline(options: {
   batchMoveFiles: () => void;
   batchCopyFiles: () => void;
   nameAlignFile: (file: FileItem) => void;
-  coverExtractEnabled: Ref<boolean>;
-  coverExtractFile: (file: FileItem) => void;
   shareSupported: Ref<boolean>;
   shareManageSupported: Ref<boolean>;
   createShare: (files: FileItem[]) => void;
@@ -61,8 +60,6 @@ export function useFileTableInline(options: {
     y: 0,
     file: null as FileItem | null,
   });
-
-  const emptyColSpan = computed(() => (options.isAdmin.value ? 4 : 3));
 
   const emptyStateText = computed(() => {
     if (inlineCreatingFolder.value) return "";
@@ -123,7 +120,7 @@ export function useFileTableInline(options: {
     contextMenu.value.file = null;
   }
 
-  function openContextMenu(event: MouseEvent, file: FileItem) {
+  function openContextMenuAt(x: number, y: number, file: FileItem) {
     if (!options.isAdmin.value || renameSaving.value || deleteSaving.value) return;
     if (isInlineRenaming(file)) return;
 
@@ -134,18 +131,23 @@ export function useFileTableInline(options: {
     const menuHeight = items.length * 38 + 14;
     contextMenu.value = {
       open: true,
-      x: Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8)),
-      y: Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8)),
+      x: Math.max(8, Math.min(x, window.innerWidth - menuWidth - 8)),
+      y: Math.max(8, Math.min(y, window.innerHeight - menuHeight - 8)),
       file,
     };
+  }
+
+  function openContextMenu(event: MouseEvent, file: FileItem) {
+    openContextMenuAt(event.clientX, event.clientY, file);
   }
 
   function contextMenuItemsFor(file: FileItem): ContextMenuItem[] {
     if (!options.isAdmin.value) return [];
     const items: ContextMenuItem[] = [];
-    if (!file.is_dir) items.push({ action: "download", label: "下载" });
-    if (options.coverExtractEnabled.value && !file.is_dir && /\.(mp4|mkv|mov|webm)$/i.test(file.name)) {
-      items.push({ action: "cover-extract", label: "生成视频海报" });
+    if (file.is_dir) {
+      items.push({ action: "organize-directory", label: "整理此目录" });
+    } else {
+      items.push({ action: "download", label: "下载" });
     }
     if (!file.is_dir && options.files.value.filter((item) => !item.is_dir).length >= 3) {
       items.push({ action: "name-align", label: "命名对齐" });
@@ -270,9 +272,9 @@ export function useFileTableInline(options: {
     closeContextMenu();
     if (!file) return;
 
+    if (action === "organize-directory" && file.is_dir) options.organizeDirectory(file);
     if (action === "download") options.downloadFile(file);
     if (action === "name-align") options.nameAlignFile(file);
-    if (action === "cover-extract") options.coverExtractFile(file);
     if (action === "share-create") {
       const useSelection = options.selectedIds.value.length > 1 && options.selectedIds.value.includes(fileKey(file));
       options.createShare(useSelection
@@ -331,7 +333,6 @@ export function useFileTableInline(options: {
     createFolderComposing,
     contextMenu,
     contextMenuItems,
-    emptyColSpan,
     emptyStateText,
     showEmptyRow,
     createFolderPendingName,
@@ -340,6 +341,7 @@ export function useFileTableInline(options: {
     getRowOperation,
     getRowOperationText,
     openContextMenu,
+    openContextMenuAt,
     cancelInlineRename,
     submitInlineRename,
     cancelInlineCreateFolder,

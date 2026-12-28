@@ -61,13 +61,21 @@ jobs:
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
           go-version-file: go.mod
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: 安装前端依赖
+        working-directory: web
+        run: npm ci --allow-remote=root
       - name: 验证回归用例存在并运行 Go 检查和竞态测试
         run: |
           bash .github/scripts/test-upstream-pr.sh
           go test ./internal/mediaorganize/planner -list '^TestPlannerKeepsOdysseyInPlaceWithoutTMDBMatch$' | grep -Fx TestPlannerKeepsOdysseyInPlaceWithoutTMDBMatch
           go test ./internal/mediaorganize/executor -list '^TestOrganizeThreeReleasePackagesExcludesAdvertisements$' | grep -Fx TestOrganizeThreeReleasePackagesExcludesAdvertisements
-          go vet ./...
+          # v1.1.0 不再跟踪内嵌资源。make test 先构建 web，后续 vet 才能加载 API 包。
           make test
+          go vet ./...
       - name: 构建 linux/amd64 镜像及内嵌前端
         id: image
         run: |

@@ -19,6 +19,9 @@ type classificationStub struct {
 func (s classificationStub) Available() bool { return s.available }
 
 func (s classificationStub) Classify(context.Context, classification.Request) (classification.Decision, error) {
+	if !s.available {
+		return classification.Decision{}, classification.ErrUnavailable
+	}
 	return s.decision, nil
 }
 
@@ -127,6 +130,54 @@ func TestMoveClassificationUnmatchedUsesTargetRoot(t *testing.T) {
 	}
 }
 
+func TestDirectMoveToTargetBypassesTemplateAndSourceCategories(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		classification bool
+		direct         bool
+		category       string
+	}{
+		{name: "默认按模板分类", classification: true, category: "综艺"},
+		{name: "启用分类时直接放入", classification: true, direct: true},
+		{name: "默认保留源分类", category: "电视剧"},
+		{name: "未启用分类时直接放入", direct: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := &mockFS{dirs: map[string][]domain.FileItem{
+				"source":   {{ID: "category", Name: "电视剧", IsDir: true}},
+				"category": {{ID: "show", Name: "后会友期 (2025)", IsDir: true}},
+				"show":     {{ID: "ep", Name: "S01E01.4K.mp4"}},
+			}}
+			p := planner.New(t.Context(), fs, 1, planner.TaskConfig{
+				TargetDirectoryID: "source", TargetRootID: "target", ActionType: "move", Recursive: true, DirectToTarget: tc.direct,
+			}, nil, "quick-tv", nil, nil, nil, nil)
+			p.SetClassificationEnhancer(classificationStub{available: tc.classification, decision: classification.Decision{
+				Applied: true, Matched: true, Template: "custom", Category: "综艺", RelativeSegments: []string{"综艺"},
+			}})
+			plan, err := p.Build()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "target"
+			if tc.category != "" {
+				category := findEnsureDir(plan.Actions, tc.category)
+				if category == nil || category.TargetParentID != "target" {
+					t.Fatalf("分类目录不正确：%+v", plan.Actions)
+				}
+				want = "ref:" + category.ID
+			}
+			work := findWorkDir(plan.Actions)
+			if work == nil || work.TargetParentID != want || (tc.direct && work.Metadata["classification_applied"] != nil) {
+				t.Fatalf("作品落点不正确：%+v", work)
+			}
+			season := findEnsureDir(plan.Actions, "Season 01")
+			if season == nil || season.TargetParentID != "ref:"+work.ID {
+				t.Fatalf("季目录未放在作品下：%+v", plan.Actions)
+			}
+		})
+	}
+}
+
 func findEnsureDir(actions []moplan.PlanAction, name string) *moplan.PlanAction {
 	for i := range actions {
 		if actions[i].Kind == moplan.ActionKindEnsureDir && actions[i].TargetName == name {
@@ -231,5 +282,44 @@ func TestSingleSeasonDirWithSeasonChild(t *testing.T) {
 	}
 	if seasonEnsured != 0 {
 		t.Fatalf("不应重复创建季目录: %d", seasonEnsured)
+	}
+}
+
+type classifyOnlyStub struct {
+	decision classification.Decision
+}
+
+func (*classifyOnlyStub) Available() bool {
+	panic("规划器不应再预先调用 Available")
+}
+
+func (s *classifyOnlyStub) Classify(context.Context, classification.Request) (classification.Decision, error) {
+	return s.decision, nil
+}
+
+func TestPlannerUsesClassifyOutcomeWithoutAvailablePrecheck(t *testing.T) {
+	fs := &mockFS{dirs: map[string][]domain.FileItem{
+		"root":  {{ID: "movie", Name: "阿凡达 (2009)", IsDir: true}},
+		"movie": {{ID: "f1", Name: "阿凡达.2009.mkv"}},
+	}}
+	tmdb := &mockTMDB{searchFn: func(string, *int) []map[string]any {
+		return []map[string]any{{"id": 19995, "title": "阿凡达", "release_date": "2009-12-18"}}
+	}}
+	p := planner.New(t.Context(), fs, 1, planner.TaskConfig{
+		TargetDirectoryID: "root",
+		TargetRootID:      "target",
+		ActionType:        "move",
+		UseTMDB:           true,
+		Recursive:         true,
+	}, planner.Settings{"mo_tmdb_api_key": "test-key"}, "task", tmdb, nil, nil, nil)
+	p.SetClassificationEnhancer(&classifyOnlyStub{decision: classification.Decision{
+		Applied: true, Matched: true, Template: "genre", Category: "科幻", RelativeSegments: []string{"电影", "科幻"},
+	}})
+	plan, err := p.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if findEnsureDir(plan.Actions, "科幻") == nil {
+		t.Fatalf("规划器应直接使用 Classify 结果：%+v", plan.Actions)
 	}
 }

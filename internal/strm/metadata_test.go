@@ -11,8 +11,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -368,13 +370,15 @@ func TestMetadataSyncDoesNotReuploadStaleSidecars(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := &metadataFilesStub{}
+	var changes []domain.StrmRunEntry
 	req := metadataSyncRequest{
 		AccountID: 1, Root: root, OutputFolder: "任务", Mode: MetadataSyncBidirectional, Files: files,
 		Extensions: map[string]struct{}{"nfo": {}, "jpg": {}, "ass": {}},
 		Directories: map[string]metadataDirectory{
 			"": {parentID: "season"}, "Subs": {parentID: "subs", relDirs: []string{"Subs"}},
 		},
-		Subdirs: parseMetadataSubdirectories("Subs"),
+		Subdirs:      parseMetadataSubdirectories("Subs"),
+		recordChange: func(entry domain.StrmRunEntry) { changes = append(changes, entry) },
 		StaleSTRM: func(rel string) bool {
 			_, ok := plan.stale[filepath.ToSlash(rel)]
 			return ok
@@ -391,7 +395,10 @@ func TestMetadataSyncDoesNotReuploadStaleSidecars(t *testing.T) {
 			t.Fatalf("误回传 %q", upload.FileName)
 		}
 	}
-	if _, err := plan.apply(t.Context()); err != nil {
+	if len(changes) != 4 || changes[3].Action != domain.StrmRunRemoved || changes[3].Path != "任务/Subs/E01.zh.ass" {
+		t.Fatalf("元数据账单错误：%+v", changes)
+	}
+	if _, err := plan.apply(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"E01.strm", "E01.nfo", "E01-thumb.jpg", "Subs/E01.zh.ass"} {
@@ -614,6 +621,20 @@ func TestMetadataSubdirectorySyncPolicies(t *testing.T) {
 	}
 }
 
+func TestRecordMetadataDirectoryMarksOpaqueIDAmbiguity(t *testing.T) {
+	dirs := make(map[string]metadataDirectory)
+	recordMetadataDirectory(dirs, "opaque-a", []string{"电影"})
+	recordMetadataDirectory(dirs, "opaque-b", []string{"电影"})
+	dir := dirs[dirKey([]string{"电影"})]
+	if !dir.ambiguous || dir.parentID != "opaque-b" {
+		t.Fatalf("不同不透明目录 ID 映射到同一本地目录时应标为歧义：%+v", dir)
+	}
+	recordMetadataDirectory(dirs, "opaque-b", []string{"电影"})
+	if !dirs[dirKey([]string{"电影"})].ambiguous {
+		t.Fatal("歧义标记不应因再次遇到同一目录 ID 丢失")
+	}
+}
+
 func TestMetadataUploadMutationDoesNotWakeScanner(t *testing.T) {
 	svc := NewService(ServiceOptions{})
 	svc.OnFileMutated(withMetadataSyncMutation(t.Context()), eventbus.FileMutated{
@@ -630,5 +651,52 @@ func TestMetadataUploadMutationDoesNotWakeScanner(t *testing.T) {
 	})
 	if !svc.dirtyAccounts[9] {
 		t.Fatal("普通文件变更仍应唤醒扫描")
+	}
+}
+
+func TestMetadataWithoutHardLinks(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "电影.nfo")
+	dest := filepath.Join(dir, "电影.iso.nfo")
+	if err := os.WriteFile(src, []byte("metadata"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, code := range []syscall.Errno{syscall.EPERM, syscall.EOPNOTSUPP, syscall.ENOTSUP, syscall.ENOSYS, syscall.EIO} {
+		link := func(a, b string) error { return &os.LinkError{Op: "link", Old: a, New: b, Err: code} }
+		created, err := publishMetadata(src, dest, link)
+		if code == syscall.EIO {
+			if created || !errors.Is(err, code) {
+				t.Fatalf("磁盘错误应直接返回：%v, %v", created, err)
+			}
+			continue
+		}
+		if !created || err != nil {
+			t.Fatalf("%v 时复制失败：%v", code, err)
+		}
+		if data, err := os.ReadFile(dest); err != nil || string(data) != "metadata" {
+			t.Fatalf("目标内容异常：%q, %v", data, err)
+		}
+		if err := os.WriteFile(dest, []byte("existing"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if created, err := publishMetadata(src, dest, link); created || err != nil {
+			t.Fatalf("已有目标应跳过：%v, %v", created, err)
+		}
+		if data, err := os.ReadFile(dest); err != nil || string(data) != "existing" {
+			t.Fatalf("已有目标被修改：%q, %v", data, err)
+		}
+		if err := os.Remove(dest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	info, err := os.Stat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created, err := copyMetadataExclusive(dest, strings.NewReader("meta"), info); created || err == nil {
+		t.Fatal("不应接受截断的元数据")
+	}
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatal("未清理不完整的目标文件")
 	}
 }

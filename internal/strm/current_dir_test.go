@@ -10,8 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"litepan/internal/domain"
+	"litepan/internal/eventbus"
 )
 
 // 当前目录命中哪个任务、以及它相对任务根的目录段，必须按「目录段数组」算。
@@ -99,7 +101,7 @@ func TestPrepareCurrentDirectoryWorkKeepsSingleLocalFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	work, err := svc.prepareCurrentDirectoryWork(ctx, accountID, "weird-id",
+	work, err := svc.prepareCurrentDirectoryWork(ctx, accountID,
 		"/库/abc/def/ghi", []string{"库", "abc/def/ghi"}, nil)
 	if err != nil {
 		t.Fatalf("准备工作失败: %v", err)
@@ -141,6 +143,11 @@ func TestCurrentDirectoryAndScanAgreeOnSTRMWrites(t *testing.T) {
 			svc, st := testService(t)
 			ctx := t.Context()
 			svc.strmDir = t.TempDir()
+			bus := eventbus.New(nil)
+			t.Cleanup(func() { _ = bus.Close(context.Background()) })
+			svc.bus = bus
+			events := make(chan eventbus.StrmUpdated, 1)
+			lockFree := make(chan bool, 1)
 			svc.secret = []byte("test-strm-signing-key")
 			if err := svc.settings.Update(ctx, map[string]string{
 				settings.KeyStrmISOFilenameEnabled: "true", settings.KeyStrmSignatureEnabled: "true",
@@ -153,9 +160,14 @@ func TestCurrentDirectoryAndScanAgreeOnSTRMWrites(t *testing.T) {
 			}
 			task := &domain.StrmTask{Name: "任务", AccountID: accountID, ParentID: "library", Path: "/库", OutputFolder: "任务",
 				Extensions: "mkv;iso", ScanMode: tc.mode, Status: domain.StrmStatusActive}
-			if _, err := st.StrmTasks.Create(ctx, task); err != nil {
+			taskID, err := st.StrmTasks.Create(ctx, task)
+			if err != nil {
 				t.Fatal(err)
 			}
+			eventbus.Subscribe(bus, func(_ context.Context, event eventbus.StrmUpdated) {
+				lockFree <- !svc.IsTaskFileOperationBusy(taskID)
+				events <- event
+			})
 			token, err := svc.ensureToken(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -229,6 +241,17 @@ func TestCurrentDirectoryAndScanAgreeOnSTRMWrites(t *testing.T) {
 			if err != nil || got.Created != 1 || got.Updated != tc.updated || got.SkippedConflict != tc.conflicts || got.Deleted != 0 {
 				t.Fatalf("当前目录结果=%+v，错误=%v", got, err)
 			}
+			select {
+			case event := <-events:
+				if free := <-lockFree; !free {
+					t.Fatal("收到当前目录生成事件时任务文件锁仍被占用")
+				}
+				if event.TaskID != taskID || event.GeneratedCount != got.StrmGeneratedCount || event.UpdatedCount != got.StrmUpdatedCount {
+					t.Fatalf("当前目录生成事件=%+v，任务 ID=%d，结果=%+v", event, taskID, got)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("等待当前目录生成 STRM 事件超时")
+			}
 			verify(svc.strmDir)
 			status(0)
 
@@ -246,6 +269,13 @@ func TestCurrentDirectoryAndScanAgreeOnSTRMWrites(t *testing.T) {
 			scan, err := ScanTask(ctx, task, deps, domain.StrmRunModeFull)
 			if err != nil || scan.GeneratedCount != 1 || scan.UpdatedCount != tc.updated || int64(len(scan.Failures)) != tc.conflicts || scan.RemovedCount != 0 {
 				t.Fatalf("任务扫描结果=%+v，错误=%v", scan, err)
+			}
+			wantUpdates := int64(2)
+			if tc.mode == domain.StrmScanModeIncrementalMissing {
+				wantUpdates = 1
+			}
+			if scan.StrmGeneratedCount != 1 || got.StrmGeneratedCount != 1 || scan.StrmUpdatedCount != wantUpdates || got.StrmUpdatedCount != wantUpdates {
+				t.Fatalf("仅迁移、内容变化计入更新，扫描 %v，当前目录 %v", scan, got)
 			}
 			verify(scanRoot)
 		})
@@ -319,7 +349,7 @@ func TestCurrentDirectorySyncsMetadataSubdirectories(t *testing.T) {
 				t.Fatal("重启后应保留关闭状态")
 			}
 			calls := drv.listCalls["subs"]
-			work, err := svc.prepareCurrentDirectoryWork(ctx, aid, "library", "/库", []string{"库"}, items)
+			work, err := svc.prepareCurrentDirectoryWork(ctx, aid, "/库", []string{"库"}, items)
 			if err != nil || len(work.metadataItems) != 0 || drv.listCalls["subs"] != calls {
 				t.Fatalf("关闭后仍扫描子目录：%+v，err=%v", work, err)
 			}
@@ -351,16 +381,12 @@ func TestCurrentDirectoryKeepsStaleSubtitleOffCloud(t *testing.T) {
 		"library": {{ID: "2", Name: "S01E02.mkv"}, {ID: "subs", Name: "Subs", IsDir: true}}, "subs": {},
 	}}}
 	svc.files = file.NewService(driverexec.New(metadataTestProvider{drv: drv}, nil), nil, nil, nil, nil, nil)
-	if err := svc.settings.Update(ctx, map[string]string{
-		settings.KeyStrmMetadataSyncMode: MetadataSyncBidirectional, settings.KeyStrmMetadataExtensions: "ass",
-	}); err != nil {
-		t.Fatal(err)
-	}
 	aid, err := st.Accounts.Create(ctx, &domain.Account{Name: "测试账号", DriverType: "mock", IsActive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = st.StrmTasks.Create(ctx, &domain.StrmTask{Name: "测试任务", AccountID: aid, ParentID: "library", Path: "/库", OutputFolder: "任务", Extensions: "mkv", SyncMetadata: true, Recursive: true, ScanMode: domain.StrmScanModeFullSync, Status: domain.StrmStatusActive})
+	task := &domain.StrmTask{Name: "测试任务", AccountID: aid, ParentID: "library", Path: "/库", OutputFolder: "任务", Extensions: "mkv", SyncMetadata: true, Recursive: true, ScanMode: domain.StrmScanModeFullSync, Status: domain.StrmStatusActive}
+	_, err = st.StrmTasks.Create(ctx, task)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,16 +401,41 @@ func TestCurrentDirectoryKeepsStaleSubtitleOffCloud(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(root, "S01E01.strm"), []byte(BuildPlayURL("", aid, "removed", "S01E01.mkv", token, false, nil)), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(filepath.Join(root, "Subs", "S01E01.ass"), []byte("mock-subtitles"), 0644); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"S01E01.nfo", "S01E01-poster.jpg", "Subs/S01E01.ass"} {
+		if err = os.WriteFile(filepath.Join(root, name), []byte("用户元数据"), 0644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var items []CurrentDirectoryEntry
 	for _, item := range drv.items["library"] {
 		items = append(items, CurrentDirectoryEntry{ID: item.ID, Name: item.Name, IsDir: item.IsDir})
 	}
-	out, err := svc.GenerateCurrentDirectory(ctx, aid, "library", "/库", []string{"库"}, items)
-	if err != nil || out.Deleted != 1 {
-		t.Fatalf("应清理过期 STRM：%+v %v", out, err)
+	for _, mode := range []string{MetadataSyncCloudPrimary, MetadataSyncBidirectional} {
+		if err := svc.settings.Update(ctx, map[string]string{
+			settings.KeyStrmMetadataSyncMode: mode, settings.KeyStrmMetadataExtensions: "ass;nfo;jpg",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		status, err := svc.CheckCurrentDirectoryStatus(ctx, aid, "library", "/库", []string{"库"}, items)
+		if err != nil || status.PendingMetadata != 0 {
+			t.Fatalf("快捷生成预览不应计入清理或回传：%+v %v", status, err)
+		}
+		out, err := svc.GenerateCurrentDirectory(ctx, aid, "library", "/库", []string{"库"}, items)
+		if err != nil || out.Deleted != 0 || out.MetadataDeleted != 0 || out.MetadataUploaded != 0 || len(drv.uploaded) != 0 {
+			t.Fatalf("快捷生成不应按页面清单清理或回传：%+v %v", out, err)
+		}
+		for _, name := range []string{"S01E01.strm", "S01E01.nfo", "S01E01-poster.jpg", "Subs/S01E01.ass", "S01E02.strm"} {
+			if _, err := os.Stat(filepath.Join(root, name)); err != nil {
+				t.Fatalf("快捷生成后缺少 %s：%v", name, err)
+			}
+		}
+	}
+	_, err = ScanTask(ctx, task, ScanDeps{Files: svc.files, StrmDir: svc.strmDir, Token: token, Settings: svc.scanSettings()}, domain.StrmRunModeFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "S01E01.strm")); !os.IsNotExist(err) {
+		t.Fatalf("正式扫描应清理过期 STRM：%v", err)
 	}
 	if len(drv.uploaded) > 0 {
 		t.Fatalf("向网盘传回了已删除剧集的字幕 %q", drv.uploaded[0].FileName)
@@ -392,5 +443,25 @@ func TestCurrentDirectoryKeepsStaleSubtitleOffCloud(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "Subs", "S01E01.ass")); !os.IsNotExist(err) {
 		t.Fatalf("旧字幕应和对应 STRM 一起清理：%v", err)
 	}
+}
 
+func TestCurrentDirectoryReturnsWriteFailure(t *testing.T) {
+	svc, st := testService(t)
+	svc.strmDir = t.TempDir()
+	ctx := t.Context()
+	aid, err := st.Accounts.Create(ctx, &domain.Account{Name: "测试账号", DriverType: "mock", IsActive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := st.StrmTasks.Create(ctx, &domain.StrmTask{Name: "任务", AccountID: aid, ParentID: "library", Path: "/库", OutputFolder: "任务", Extensions: "mkv", ScanMode: domain.StrmScanModeIncrementalUpdate, Status: domain.StrmStatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(svc.strmDir, "任务"), []byte("阻止创建目录"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.GenerateCurrentDirectory(ctx, aid, "library", "/库", []string{"库"}, []CurrentDirectoryEntry{{ID: "a", Name: "a.mkv"}})
+	if ae, ok := domain.AsAppError(err); !ok || ae.Code != domain.CodeInternal || svc.IsTaskFileOperationBusy(id) {
+		t.Fatalf("写入失败应返回错误并释放任务锁：%v", err)
+	}
 }

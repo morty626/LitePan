@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watchEffect } from "vue";
-import { getApiErrorMessage } from "@/api/client";
+import { computed, onMounted, reactive, ref } from "vue";
+import { ApiError, getApiErrorMessage } from "@/api/client";
 import {
   createApiKey,
   deleteApiKey,
@@ -13,7 +13,12 @@ import {
 } from "@/api/apiKeys";
 import AppButton from "@/components/base/AppButton.vue";
 import AppBadge from "@/components/base/AppBadge.vue";
+import AdminList from "@/components/admin/AdminList.vue";
+import type { AdminListColumn } from "@/components/admin/adminList";
 import AppModal from "@/components/base/AppModal.vue";
+import ApiKeyTypeSeal from "./ApiKeyTypeSeal.vue";
+import SplitDialogFrame from "./SplitDialogFrame.vue";
+import { showStrmRewriteWarning } from "./strmRewriteWarning";
 import AppSelect from "@/components/base/AppSelect.vue";
 import AppStateBlock from "@/components/base/AppStateBlock.vue";
 import FormField from "@/components/base/FormField.vue";
@@ -35,13 +40,10 @@ const props = withDefaults(
   { accent: "var(--brand)" },
 );
 
-const emit = defineEmits<{
-  "toolbar-state": [state: { loading: boolean; keyCount: number; maxKeys: number }];
-}>();
-
 const { showConfirm } = useConfirm();
 
 const loading = ref(false);
+const rotating = ref(false);
 const saving = ref(false);
 const dialogOpen = ref(false);
 const createdDialogOpen = ref(false);
@@ -62,6 +64,28 @@ const strmKey = reactive<StrmKeyInfo>({
   deletable: false,
   disableable: false,
 });
+
+type ApiKeyRow =
+  | { kind: "builtin"; id: string; record: StrmKeyInfo }
+  | { kind: "key"; id: number | string; record: ApiKeyRecord };
+
+const apiKeyRows = computed<ApiKeyRow[]>(() => [
+  { kind: "builtin", id: "builtin-strm", record: strmKey },
+  ...keys.value.map((record) => ({ kind: "key" as const, id: record.id ?? record.name, record })),
+]);
+
+const apiKeyColumns: AdminListColumn[] = [
+  { key: "name", label: "名称", width: "18%", mobileWidth: "auto" },
+  { key: "key", label: "Key", width: "22%", hideOnMobile: true },
+  { key: "type", label: "类型", width: "12%", hideOnMobile: true },
+  { key: "status", label: "状态", width: "10%", hideOnMobile: true },
+  { key: "expiry", label: "有效期", width: "18%", hideOnMobile: true },
+  { key: "actions", label: "操作", width: "20%", mobileWidth: "44px" },
+];
+
+function setApiKeyList(el: HTMLElement | null) {
+  apiKeyList.value = el;
+}
 
 const form = reactive({
   name: "",
@@ -91,18 +115,47 @@ const expiryOptions = computed(() => {
 });
 
 const keyCount = computed(() => keys.value.length);
-
-watchEffect(() => {
-  emit("toolbar-state", {
-    loading: loading.value,
-    keyCount: keys.value.length,
-    maxKeys: maxKeys.value,
-  });
-});
+const apiKeyAddDisabled = computed(() => loading.value || keyCount.value >= maxKeys.value);
 
 function keyTypeLabel(type: string): string {
   return type === "readonly" ? "只读查询" : "任务执行";
 }
+
+const capabilityTitle = computed(() =>
+  form.key_type === "readonly" ? "读取能力" : "任务能力",
+);
+const capabilityRows = computed(() =>
+  form.key_type === "readonly"
+    ? [
+        {
+          label: "查看账号列表",
+          description: "读取当前启用的网盘账号",
+          endpoint: "GET /api/open/v1/accounts",
+        },
+        {
+          label: "浏览目录与文件",
+          description: "按账号和目录查询文件列表",
+          endpoint: "GET /api/open/v1/files/list",
+        },
+        {
+          label: "读取文件详情",
+          description: "查询单个文件或目录信息",
+          endpoint: "GET /api/open/v1/files/info",
+        },
+      ]
+    : [
+        {
+          label: "触发自动联动",
+          description: "通过 Webhook 事件启动自动化流程",
+          endpoint: "POST /api/open/v1/automation/events",
+        },
+      ],
+);
+const capabilityNote = computed(() =>
+  form.key_type === "readonly"
+    ? "只读查询对全部启用账号生效；不包含新建、修改、移动、删除或上传能力。"
+    : "任务执行秘钥不包含账号文件读写权限；具体可用事件由自动联动配置决定。",
+);
 
 function csvEscape(value: unknown): string {
   const text = String(value ?? "");
@@ -254,6 +307,7 @@ async function handleDelete(key: ApiKeyRecord) {
 }
 
 async function handleRotateStrm() {
+  if (rotating.value) return;
   try {
     const result = await showConfirm({
       title: "更换 STRM 媒体访问 Key",
@@ -265,18 +319,26 @@ async function handleRotateStrm() {
       checkboxDefault: true,
     });
     const apply = result.checked !== false;
+    rotating.value = true;
     const data = await rotateStrmKey(apply);
     Object.assign(strmKey, data.strm_key);
     const rep = data.replace_result;
-    if (rep) {
+    if (rep?.failed) {
+      await showStrmRewriteWarning(rep, "STRM Key 已更换，旧 Key 已失效", "请检查目录权限和磁盘空间，再用「更新」或「全量」模式运行受影响的 STRM 任务，重新生成旧链接。");
+    } else if (rep) {
       toast.success(`STRM Key 已更换，已更新 ${rep.updated}/${rep.matched} 个匹配文件`);
     } else {
-      toast.success("STRM Key 已更换");
+      toast.success("STRM Key 已更换，已有文件未改写，旧 Key 已失效");
     }
   } catch (e) {
     if (e instanceof Error && e.message === "Modal closed") return;
-    const msg = getApiErrorMessage(e, "");
-    if (msg) toast.error(msg);
+    if (e instanceof ApiError && e.status === 0) {
+      toast.error("未收到更换结果，请先刷新页面核对当前 STRM Key");
+    } else {
+      toast.error(getApiErrorMessage(e, "更换 STRM Key 失败"));
+    }
+  } finally {
+    rotating.value = false;
   }
 }
 
@@ -286,123 +348,185 @@ async function copyText(text: string) {
 
 onMounted(load);
 
-defineExpose({ openCreate });
 </script>
 
 <template>
-  <SettingsCard title="秘钥列表" :accent="props.accent">
-    <p class="api-keys__meta">
-      STRM 媒体访问 Key 为系统内置播放鉴权令牌；普通秘钥供后续自动联动 Webhook 等外部调用。
-      <span class="api-keys__meta-count">普通秘钥 {{ keyCount }}/{{ maxKeys }}</span>
-    </p>
+  <SettingsCard class="api-keys-card" title="秘钥列表" :accent="props.accent">
+    <template #head-aside>
+      <p class="api-keys__meta">
+        STRM 媒体访问 Key 为系统内置播放鉴权令牌；普通秘钥供后续自动联动 Webhook 等外部调用。
+        <span class="api-keys__meta-count">普通秘钥 {{ keyCount }}/{{ maxKeys }}</span>
+      </p>
+    </template>
+
+    <template #head-actions>
+      <AppButton
+        type="button"
+        variant="primary"
+        :disabled="apiKeyAddDisabled"
+        @click="openCreate"
+      >
+        新增秘钥
+      </AppButton>
+    </template>
 
     <AppStateBlock v-if="loading" message="加载秘钥中…" loading min-height="180px" />
 
     <div v-else class="api-keys__table-scroll">
-      <table class="api-keys__table">
-        <thead>
-          <tr>
-            <th>名称</th>
-            <th>Key</th>
-            <th>类型</th>
-            <th>状态</th>
-            <th>有效期</th>
-            <th>操作</th>
-          </tr>
-        </thead>
-        <tbody ref="apiKeyList">
-          <tr class="api-keys__row">
-            <td>
-              <div class="api-keys__name">
-                <span class="api-keys__name-text">STRM 媒体访问</span>
-                <AppBadge tone="info">系统内置</AppBadge>
-              </div>
-            </td>
-            <td><code class="api-keys__token">{{ strmKey.key_preview || "—" }}</code></td>
-            <td><AppBadge tone="info">播放鉴权</AppBadge></td>
-            <td><AppBadge tone="success">启用</AppBadge></td>
-            <td class="api-keys__muted">永不过期</td>
-            <td>
-              <AdminRowActions>
-                <div class="api-keys__actions">
-                  <AdminTableActionBtn icon="copy" title="复制" @click="copyText(strmKey.key)" />
-                  <AdminTableActionBtn
-                    icon="rotate"
-                    title="更换 Key"
-                    :disabled="loading"
-                    @click="handleRotateStrm"
-                  />
-                </div>
-                <template #menu>
-                  <button type="button" class="admin-row-actions__item" @click="copyText(strmKey.key)">复制</button>
-                  <button type="button" class="admin-row-actions__item" :disabled="loading" @click="handleRotateStrm">更换 Key</button>
-                </template>
-              </AdminRowActions>
-            </td>
-          </tr>
-          <tr v-for="key in keys" :key="key.id" class="api-keys__row" :data-dust-key="`api-key-${key.id}`">
-            <td>
-              <span class="api-keys__name-text">{{ key.name }}</span>
-            </td>
-            <td><code class="api-keys__token">{{ key.key_preview }}</code></td>
-            <td><AppBadge tone="warning">{{ keyTypeLabel(key.key_type) }}</AppBadge></td>
-            <td>
-              <AppBadge :tone="key.status === 'active' ? 'success' : 'neutral'">
-                {{ key.status === "active" ? "启用" : "已禁用" }}
-              </AppBadge>
-            </td>
-            <td class="api-keys__muted">{{ formatExpiry(key.expires_at) }}</td>
-            <td>
-              <AdminRowActions>
-                <div class="api-keys__actions">
-                  <AdminEnableToggle
-                    :enabled="key.status === 'active'"
-                    aria-label="API 秘钥启用切换"
-                    @enable="handleToggle(key)"
-                  />
-                  <AdminTableActionBtn icon="edit" title="编辑" @click="openEdit(key)" />
-                  <AdminTableActionBtn icon="delete" title="删除" danger @click="handleDelete(key)" />
-                </div>
-                <template #menu>
-                  <button type="button" class="admin-row-actions__item" @click="handleToggle(key)">
-                    {{ key.status === "active" ? "禁用秘钥" : "启用秘钥" }}
-                  </button>
-                  <button type="button" class="admin-row-actions__item" @click="openEdit(key)">编辑</button>
-                  <button type="button" class="admin-row-actions__item admin-row-actions__item--danger" @click="handleDelete(key)">
-                    删除
-                  </button>
-                </template>
-              </AdminRowActions>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+      <AdminList
+        :columns="apiKeyColumns"
+        :rows="apiKeyRows"
+        row-key="id"
+        :row-attrs="row => row.kind === 'key' ? { 'data-dust-key': `api-key-${row.id}` } : {}"
+        :body-ref="setApiKeyList"
+      >
+        <template #cell-name="{ row }">
+          <template v-if="row.kind === 'builtin'">
+            <div class="api-keys__name">
+              <span class="api-keys__name-text">STRM 媒体访问</span>
+              <AppBadge tone="info">系统内置</AppBadge>
+            </div>
+            <div class="api-keys__summary">
+              <span>播放鉴权 · 启用</span>
+              <span>永不过期</span>
+              <code v-if="strmKey.key_preview" class="api-keys__token">{{ strmKey.key_preview }}</code>
+            </div>
+          </template>
+          <template v-else>
+            <span class="api-keys__name-text" :title="row.record.name">{{ row.record.name }}</span>
+            <div class="api-keys__summary">
+              <span>{{ keyTypeLabel(row.record.key_type) }} · {{ row.record.status === "active" ? "启用" : "已禁用" }}</span>
+              <span>{{ formatExpiry(row.record.expires_at) }}</span>
+              <code v-if="row.record.key_preview" class="api-keys__token">{{ row.record.key_preview }}</code>
+            </div>
+          </template>
+        </template>
+        <template #cell-key="{ row }">
+          <code v-if="row.kind === 'builtin'" class="api-keys__token">{{ strmKey.key_preview || "—" }}</code>
+          <code v-else class="api-keys__token">{{ row.record.key_preview }}</code>
+        </template>
+        <template #cell-type="{ row }">
+          <AppBadge v-if="row.kind === 'builtin'" tone="info">播放鉴权</AppBadge>
+          <AppBadge v-else tone="warning">{{ keyTypeLabel(row.record.key_type) }}</AppBadge>
+        </template>
+        <template #cell-status="{ row }">
+          <AppBadge v-if="row.kind === 'builtin'" tone="success">启用</AppBadge>
+          <AppBadge v-else :tone="row.record.status === 'active' ? 'success' : 'neutral'">
+            {{ row.record.status === "active" ? "启用" : "已禁用" }}
+          </AppBadge>
+        </template>
+        <template #cell-expiry="{ row }">
+          <span v-if="row.kind === 'builtin'" class="api-keys__muted">永不过期</span>
+          <span v-else class="api-keys__muted">{{ formatExpiry(row.record.expires_at) }}</span>
+        </template>
+        <template #cell-actions="{ row }">
+          <AdminRowActions v-if="row.kind === 'builtin'">
+            <div class="api-keys__actions">
+              <AdminTableActionBtn icon="copy" title="复制" @click="copyText(strmKey.key)" />
+              <AdminTableActionBtn
+                icon="rotate"
+                title="更换 Key"
+                :disabled="loading || rotating"
+                @click="handleRotateStrm"
+              />
+            </div>
+            <template #menu>
+              <button type="button" class="admin-row-actions__item" @click="copyText(strmKey.key)">复制</button>
+              <button type="button" class="admin-row-actions__item" :disabled="loading || rotating" @click="handleRotateStrm">更换 Key</button>
+            </template>
+          </AdminRowActions>
+          <AdminRowActions v-else>
+            <div class="api-keys__actions">
+              <AdminEnableToggle
+                :enabled="row.record.status === 'active'"
+                aria-label="API 秘钥启用切换"
+                @enable="handleToggle(row.record)"
+              />
+              <AdminTableActionBtn icon="edit" title="编辑" @click="openEdit(row.record)" />
+              <AdminTableActionBtn icon="delete" title="删除" danger @click="handleDelete(row.record)" />
+            </div>
+            <template #menu>
+              <button type="button" class="admin-row-actions__item" @click="handleToggle(row.record)">
+                {{ row.record.status === "active" ? "禁用秘钥" : "启用秘钥" }}
+              </button>
+              <button type="button" class="admin-row-actions__item" @click="openEdit(row.record)">编辑</button>
+              <button type="button" class="admin-row-actions__item admin-row-actions__item--danger" @click="handleDelete(row.record)">
+                删除
+              </button>
+            </template>
+          </AdminRowActions>
+        </template>
+      </AdminList>
     </div>
 
-    <AppModal :open="dialogOpen" size="account" :title="editingKey ? '修改 API 秘钥' : '新增 API 秘钥'" @close="dialogOpen = false">
-      <div class="api-keys__form">
-        <div class="api-keys__form-row">
-          <FormField label="名称 / 用途">
-            <AppInput v-model="form.name" placeholder="例如：自动联动 Webhook" />
-          </FormField>
-          <FormField label="类型">
-            <AppSelect v-model="form.key_type" :options="keyTypeOptions" />
-          </FormField>
-        </div>
-        <div class="api-keys__form-row">
-          <FormField label="有效期">
-            <AppSelect v-model="form.expires_days" :options="expiryOptions" />
-          </FormField>
-          <FormField label="状态">
-            <AppSelect v-model="form.status" :options="statusOptions" />
-          </FormField>
-        </div>
-      <div class="modal-form__footer">
-          <AppButton type="button" variant="primary" :disabled="saving" @click="saveKey">
-            {{ saving ? "保存中…" : editingKey ? "保存秘钥" : "创建秘钥" }}
-          </AppButton>
-        </div>
-      </div>
+    <AppModal :open="dialogOpen" bare size="split" @close="dialogOpen = false">
+      <SplitDialogFrame @close="dialogOpen = false">
+        <template #side>
+        <aside class="api-keys__dialog-side">
+          <h3 class="api-keys__dialog-title">{{ editingKey ? "编辑 API 秘钥" : "创建 API 秘钥" }}</h3>
+          <p class="api-keys__dialog-lead">创建一把范围明确、可随时撤销的 API 秘钥。</p>
+
+          <div class="api-keys__dialog-fields">
+            <FormField label="名称 / 用途">
+              <AppInput v-model="form.name" placeholder="例如：自动联动 Webhook" />
+            </FormField>
+            <FormField label="类型">
+              <AppSelect v-model="form.key_type" :options="keyTypeOptions" />
+            </FormField>
+            <FormField label="有效期">
+              <AppSelect v-model="form.expires_days" :options="expiryOptions" />
+            </FormField>
+            <FormField label="状态">
+              <AppSelect v-model="form.status" :options="statusOptions" />
+            </FormField>
+          </div>
+
+          <div class="api-keys__dialog-side-foot">LITEPAN / API ACCESS</div>
+        </aside>
+        </template>
+
+        <section class="api-keys__dialog-main">
+          <header class="api-keys__cap-head">
+            <div class="api-keys__cap-heading">
+              <h4 class="api-keys__cap-title">{{ capabilityTitle }}</h4>
+            </div>
+          </header>
+
+          <div class="api-keys__cap-body">
+            <div class="api-keys__cap-index">
+              <div
+                v-for="(item, index) in capabilityRows"
+                :key="item.label"
+                class="api-keys__cap-row"
+              >
+                <span class="api-keys__cap-num">{{ String(index + 1).padStart(2, "0") }}</span>
+                <div class="api-keys__cap-copy">
+                  <b>{{ item.label }}</b>
+                  <p>{{ item.description }}</p>
+                </div>
+                <div class="api-keys__cap-endpoint">
+                  <small>ENDPOINT</small>
+                  <code>{{ item.endpoint }}</code>
+                </div>
+              </div>
+              <p class="api-keys__cap-note">{{ capabilityNote }}</p>
+            </div>
+            <div
+              class="api-keys__cap-watermark"
+              :class="`api-keys__cap-watermark--${form.key_type}`"
+              aria-hidden="true"
+            >
+              <ApiKeyTypeSeal :type="form.key_type" />
+            </div>
+          </div>
+
+          <footer class="api-keys__dialog-foot">
+            <AppButton type="button" variant="primary" :disabled="saving" @click="saveKey">
+              {{ saving ? "保存中…" : editingKey ? "保存秘钥" : "创建秘钥" }}
+            </AppButton>
+          </footer>
+        </section>
+      </SplitDialogFrame>
     </AppModal>
 
     <AppModal :open="createdDialogOpen" size="account" title="秘钥已创建" @close="createdDialogOpen = false">
@@ -419,18 +543,35 @@ defineExpose({ openCreate });
 </template>
 
 <style scoped>
-.api-keys__meta {
-  margin: 0 0 4px;
+.api-keys-card :deep(.settings-card__head) {
   padding-bottom: 12px;
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--text-muted);
   border-bottom: 1px solid var(--border-soft);
+}
+
+.api-keys-card :deep(.settings-card__head-main) {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.api-keys-card :deep(.settings-card__head-aside) {
+  flex: 0 1 auto;
+  width: 100%;
+}
+
+.api-keys__meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-muted);
 }
 
 .api-keys__meta-count {
   display: inline-block;
-  margin-left: 8px;
   padding: 2px 8px;
   border-radius: var(--radius-pill);
   background: var(--surface-sunken);
@@ -443,71 +584,6 @@ defineExpose({ openCreate });
   overflow-x: auto;
   margin: 0 -22px;
   padding-bottom: 16px;
-}
-
-.api-keys__table {
-  width: 100%;
-  border-collapse: collapse;
-  table-layout: fixed;
-  font-size: 13px;
-}
-
-.api-keys__table th:nth-child(1),
-.api-keys__table td:nth-child(1) {
-  width: 18%;
-}
-
-.api-keys__table th:nth-child(2),
-.api-keys__table td:nth-child(2) {
-  width: 22%;
-}
-
-.api-keys__table th:nth-child(3),
-.api-keys__table td:nth-child(3) {
-  width: 12%;
-}
-
-.api-keys__table th:nth-child(4),
-.api-keys__table td:nth-child(4) {
-  width: 10%;
-}
-
-.api-keys__table th:nth-child(5),
-.api-keys__table td:nth-child(5) {
-  width: 18%;
-}
-
-.api-keys__table th:last-child,
-.api-keys__table td:last-child {
-  width: 20%;
-  text-align: center;
-}
-
-.api-keys__table th,
-.api-keys__table td {
-  padding: 12px 22px;
-  text-align: left;
-  vertical-align: middle;
-  border-bottom: 1px solid var(--border-soft);
-}
-
-.api-keys__table th {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-muted);
-  background: transparent;
-}
-
-.api-keys__table tbody tr:last-child td {
-  border-bottom: none;
-}
-
-.api-keys__row {
-  transition: background-color 0.18s ease;
-}
-
-.api-keys__row:hover {
-  background: color-mix(in srgb, var(--brand) 4%, transparent);
 }
 
 .api-keys__name {
@@ -537,24 +613,251 @@ defineExpose({ openCreate });
   color: var(--text-muted);
 }
 
+.api-keys__summary {
+  display: none;
+}
+
 .api-keys__actions {
   display: flex;
   flex-wrap: wrap;
-  justify-content: center;
+  justify-content: flex-start;
   align-items: center;
   gap: 8px;
 }
 
-.api-keys__form {
+
+/* 新增/编辑弹窗：左侧身份信息，右侧按类型展示固定能力。 */
+.api-keys__dialog-side {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  min-width: 0;
+  min-height: 0;
+  padding: 22px 18px 0;
+  /* 与 STRM 同步账单左侧栏保持一致，复用后台 sidebar 渐变。 */
+  background: var(--admin-sidebar-bg);
+  color: #fff;
+  overflow-y: auto;
 }
 
-.api-keys__form-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+.api-keys__dialog-title {
+  margin: 0 0 5px;
+  font-size: 18px;
+  line-height: 1.2;
+  letter-spacing: -0.03em;
+  color: #fff;
+}
+
+.api-keys__dialog-lead {
+  margin: 0;
+  font-size: 9px;
+  line-height: 1.55;
+  color: rgba(255, 255, 255, 0.66);
+}
+
+.api-keys__dialog-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.api-keys__dialog-fields :deep(.form-field__label) {
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 10px;
+}
+
+.api-keys__dialog-fields :deep(input) {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: #fff;
+}
+
+.api-keys__dialog-fields :deep(input::placeholder) {
+  color: rgba(255, 255, 255, 0.48);
+}
+
+.api-keys__dialog-fields :deep(.select__trigger) {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: #fff;
+}
+
+.api-keys__dialog-fields :deep(.select__arrow) {
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.api-keys__dialog-fields :deep(input:focus),
+.api-keys__dialog-fields :deep(.select--open .select__trigger) {
+  border-color: rgba(255, 255, 255, 0.55);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.12);
+}
+
+.api-keys__dialog-side-foot {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 64px;
+  margin-top: auto;
+  padding: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.18);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 8px;
+  letter-spacing: 0.14em;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.api-keys__dialog-main {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface);
+}
+
+.api-keys__cap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 12px;
+  padding: 18px 24px 14px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.api-keys__cap-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  min-width: 0;
+}
+
+.api-keys__cap-title {
+  margin: 0;
+  font-size: 17px;
+  color: var(--text);
+}
+
+.api-keys__cap-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 24px 20px;
+}
+
+.api-keys__cap-index {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+}
+
+.api-keys__cap-watermark {
+  position: absolute;
+  right: 18px;
+  bottom: 8px;
+  width: 150px;
+  height: 150px;
+  pointer-events: none;
+  opacity: 0.18;
+  transform: rotate(-10deg);
+}
+
+.api-keys__cap-watermark--readonly {
+  opacity: 0.16;
+}
+
+.api-keys__cap-watermark :deep(.api-key-seal) {
+  width: 100%;
+  height: 100%;
+  transform: rotate(-8deg);
+}
+
+.api-keys__cap-row {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) 210px;
+  gap: 16px;
+  align-items: center;
+  min-width: 0;
+  padding: 16px 0;
+  border-top: 1px solid var(--border-soft);
+}
+
+.api-keys__cap-row:first-of-type {
+  border-top: 0;
+}
+
+.api-keys__cap-row:last-of-type {
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.api-keys__cap-num {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 23px;
+  line-height: 1;
+  color: color-mix(in srgb, var(--text-muted) 45%, var(--surface));
+}
+
+.api-keys__cap-copy {
+  min-width: 0;
+}
+
+.api-keys__cap-copy b {
+  display: block;
+  color: var(--text-regular);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.api-keys__cap-copy p {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.api-keys__cap-endpoint {
+  min-width: 0;
+  padding-left: 16px;
+  border-left: 1px solid var(--border-soft);
+}
+
+.api-keys__cap-endpoint small {
+  display: block;
+  margin-bottom: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 7px;
+  letter-spacing: 0.1em;
+  color: var(--text-muted);
+}
+
+.api-keys__cap-endpoint code {
+  display: block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.api-keys__cap-note {
+  margin: 14px 0 0;
+  font-size: 10px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
+.api-keys__dialog-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: none;
+  height: 64px;
+  padding: 0 24px;
+  border-top: 1px solid var(--border-soft);
+  background: var(--surface);
 }
 
 .api-keys__created {
@@ -578,9 +881,80 @@ defineExpose({ openCreate });
   word-break: break-all;
 }
 
-@media (max-width: 720px) {
-  .api-keys__form-row {
-    grid-template-columns: 1fr;
+@media (max-width: 768px) {
+  .api-keys__table-scroll {
+    margin: 0;
+    padding-bottom: 0;
+  }
+
+  .api-keys__name-text {
+    display: block;
+  }
+
+  .api-keys__summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 3px 8px;
+    margin-top: 4px;
+    color: var(--text-muted);
+    font-size: 12px;
+  }
+
+  .api-keys__summary > span {
+    white-space: nowrap;
+  }
+
+  .api-keys__dialog-side {
+    border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+    padding: 22px 18px 18px;
+    overflow: visible;
+  }
+
+  .api-keys__dialog-fields {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .api-keys__dialog-side-foot {
+    display: none;
+  }
+
+  .api-keys__dialog-main {
+    min-height: 360px;
+  }
+
+  .api-keys__cap-head {
+    padding: 18px 18px 13px;
+  }
+
+  .api-keys__cap-body {
+    padding: 14px 18px 18px;
+    overflow: visible;
+  }
+
+  .api-keys__cap-row {
+    grid-template-columns: 30px minmax(0, 1fr);
+    gap: 10px;
+    padding: 13px 0;
+  }
+
+  .api-keys__cap-endpoint {
+    display: none;
+  }
+
+  .api-keys__cap-watermark {
+    right: 12px;
+    bottom: 6px;
+    width: 108px;
+    height: 108px;
+    opacity: 0.14;
+  }
+
+  .api-keys__dialog-foot {
+    height: 64px;
+    padding: 0 18px;
   }
 }
 </style>

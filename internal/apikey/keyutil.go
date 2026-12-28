@@ -8,12 +8,25 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"litepan/internal/domain"
 )
 
 const (
 	PrefixAPI  = "lpk_api_"
 	PrefixStrm = "lpk_strm_"
 )
+
+func ParseBearerHeader(header string) (string, error) {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return "", domain.Errorf(domain.CodeAdminAuthRequired, "缺少 Authorization")
+	}
+	if !strings.HasPrefix(strings.ToLower(header), "bearer ") {
+		return "", domain.Errorf(domain.CodePermissionDenied, "Authorization 格式错误")
+	}
+	return strings.TrimSpace(header[len("bearer "):]), nil
+}
 
 func Hash(raw string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(raw)))
@@ -44,9 +57,6 @@ func StrmKeyPreview(token string) string {
 func PrefixSuffix(raw string) (prefix, suffix string) {
 	raw = strings.TrimSpace(raw)
 	if len(raw) <= 12 {
-		return raw, raw
-	}
-	if len(raw) <= 6 {
 		return raw, raw
 	}
 	return raw[:12], raw[len(raw)-6:]

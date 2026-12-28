@@ -5,10 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,9 +34,12 @@ type linkHolder struct {
 	ua             string
 	playback       bool
 	skipRangeLimit bool
-	waitRangeLimit bool
 	refreshLeft    int
 	generation     int64
+}
+
+func newLinkHolder(s *Service, link domain.DownloadInfo, accountID int64, fileID, ua string) *linkHolder {
+	return &linkHolder{svc: s, link: link, accountID: accountID, fileID: fileID, ua: ua, refreshLeft: 2}
 }
 
 func (lh *linkHolder) snapshot() domain.DownloadInfo {
@@ -221,7 +221,7 @@ func writeAll(w io.Writer, data []byte) error {
 func (s *Service) pipeUpstreamRange(ctx context.Context, w io.Writer, lh *linkHolder, start, end int64) error {
 	link := lh.snapshot()
 	for try := 0; try < 2; try++ {
-		resp, err := s.doRangeRequest(ctx, lh.accountID, link, start, end, lh.skipRangeLimit, lh.waitRangeLimit)
+		resp, err := s.doRangeRequest(ctx, lh.accountID, link, start, end, lh.skipRangeLimit)
 		if err != nil {
 			if try == 0 && ctx.Err() == nil {
 				newLink, refreshed, rerr := lh.refreshAfterFailure(ctx, link, 0)
@@ -237,6 +237,9 @@ func (s *Service) pipeUpstreamRange(ctx context.Context, w io.Writer, lh *linkHo
 		}
 		if shouldRefreshUpstreamStatus(resp.StatusCode) {
 			resp.Body.Close()
+			if try == 1 {
+				return domain.Errorf(domain.CodeDriverError, "上游临时地址刷新后仍不可用：HTTP %d", resp.StatusCode)
+			}
 			newLink, refreshed, rerr := lh.refreshAfterFailure(ctx, link, resp.StatusCode)
 			if rerr != nil {
 				return rerr
@@ -320,7 +323,7 @@ func (g *growBuffer) Write(p []byte) (int, error) {
 func (g *growBuffer) Bytes() []byte { return g.b }
 
 func (s *Service) probeSizeViaRange0(ctx context.Context, lh *linkHolder) (int64, error) {
-	resp, err := s.doRangeRequest(ctx, lh.accountID, lh.snapshot(), 0, 0, lh.skipRangeLimit, lh.waitRangeLimit)
+	resp, err := s.doRangeRequest(ctx, lh.accountID, lh.snapshot(), 0, 0, lh.skipRangeLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -351,15 +354,15 @@ func parseContentRangeTotal(v string) (int64, error) {
 	return n, nil
 }
 
-func (s *Service) doRangeRequest(ctx context.Context, accountID int64, link domain.DownloadInfo, start, end int64, skipLimit, waitLimit bool) (*http.Response, error) {
+func (s *Service) doRangeRequest(ctx context.Context, accountID int64, link domain.DownloadInfo, start, end int64, skipLimit bool) (*http.Response, error) {
+	return s.doStreamRequest(ctx, accountID, link, fmt.Sprintf("bytes=%d-%d", start, end), "", skipLimit)
+}
+
+func (s *Service) doStreamRequest(ctx context.Context, accountID int64, link domain.DownloadInfo, rangeHdr, ifRange string, skipLimit bool) (*http.Response, error) {
 	var release func()
 	if !skipLimit {
 		var err error
-		if waitLimit {
-			release, err = s.rangeLimits.acquireBlocking(ctx, accountID, link.Concurrency)
-		} else {
-			release, err = s.rangeLimits.acquire(ctx, accountID, link.Concurrency)
-		}
+		release, err = s.rangeLimits.acquire(ctx, accountID, link.Concurrency)
 		if err != nil {
 			return nil, err
 		}
@@ -376,7 +379,14 @@ func (s *Service) doRangeRequest(ctx context.Context, accountID int64, link doma
 			req.Header.Set(k, v)
 		}
 	}
-	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+	req.Header.Del("Range")
+	req.Header.Del("If-Range")
+	if rangeHdr != "" {
+		req.Header.Set("Range", rangeHdr)
+		if ifRange != "" {
+			req.Header.Set("If-Range", ifRange)
+		}
+	}
 	resp, err := s.upstreamClient(link).Do(req)
 	if err != nil {
 		release()
@@ -406,32 +416,40 @@ func (b *rangeLimitBody) Close() error {
 	return err
 }
 
-func (s *Service) passthrough(w http.ResponseWriter, r *http.Request, req Request, res Resolved, ua string) error {
-	target, err := url.Parse(res.Link.URL)
+func (s *Service) streamUnknownSize(w http.ResponseWriter, r *http.Request, lh *linkHolder, headers streamHeaders, requested string) error {
+	// 只从客户端取续传条件，网盘凭据由驱动提供。
+	resp, err := s.doStreamRequest(r.Context(), lh.accountID, lh.snapshot(), requested, r.Header.Get("If-Range"), lh.skipRangeLimit)
 	if err != nil {
-		return domain.Errorf(domain.CodeDriverError, "无效下载地址")
+		return err
 	}
-	transport := s.upstreamClient(res.Link).Transport
-	proxy := &httputil.ReverseProxy{
-		Transport: transport,
-		// 用 Rewrite 取代 Director，SetURL 会把入站路径拼到目标后面；Rewrite 不自动补 X-Forwarded-For。
-		Rewrite: func(pr *httputil.ProxyRequest) {
-			*pr.Out.URL = *target // 直接复制目标 URL；不能用 SetURL，它会把入站请求路径拼在后面
-			pr.Out.Host = target.Host
-			for k, vs := range res.Link.Headers {
-				for _, v := range vs {
-					pr.Out.Header.Set(k, v)
-				}
-			}
-			pr.Out.Header.Del("Host")
-			if ip, _, err := net.SplitHostPort(pr.In.RemoteAddr); err == nil {
-				if prior := pr.Out.Header.Get("X-Forwarded-For"); prior != "" {
-					ip = prior + ", " + ip
-				}
-				pr.Out.Header.Set("X-Forwarded-For", ip)
-			}
-		},
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		w.Header().Set("Content-Range", resp.Header.Get("Content-Range"))
+		w.WriteHeader(resp.StatusCode)
+		return nil
 	}
-	proxy.ServeHTTP(w, r)
+	partial := resp.StatusCode == http.StatusPartialContent && requested != ""
+	if resp.StatusCode != http.StatusOK && !partial {
+		return domain.Errorf(domain.CodeDriverError, "上游下载返回 %d", resp.StatusCode)
+	}
+	headers.contentLength = resp.ContentLength
+	if partial {
+		headers.contentRange = resp.Header.Get("Content-Range")
+		if ct := resp.Header.Get("Content-Type"); strings.HasPrefix(ct, "multipart/byteranges;") {
+			headers.contentType = ct
+		}
+	}
+	writeStreamHeaders(w, headers)
+	for _, name := range []string{"ETag", "Last-Modified", "Content-Encoding", "Accept-Ranges"} {
+		if value := resp.Header.Get(name); value != "" {
+			w.Header().Set(name, value)
+		}
+	}
+	w.WriteHeader(resp.StatusCode)
+	if _, err = io.Copy(w, resp.Body); err != nil {
+		// 未知长度的 chunked 响应已提交；正常返回会让 net/http 补终止块，
+		// 客户端会把上游断流误当成完整下载。
+		panic(http.ErrAbortHandler)
+	}
 	return nil
 }

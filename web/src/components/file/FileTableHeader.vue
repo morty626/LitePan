@@ -39,22 +39,27 @@ const emit = defineEmits<{
         大小<span class="sort-indicator" :class="sortClass('size')" />
       </th>
       <th class="time-col sortable" @click="emit('sort-by', 'modified')">
-        修改时间<span class="sort-indicator" :class="sortClass('modified')" />
+        <span class="file-time-label-full">修改时间</span>
+        <span class="file-time-label-compact">时间</span>
+        <span class="sort-indicator" :class="sortClass('modified')" />
       </th>
     </tr>
   </thead>
 </template>
 
 <style scoped>
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
+.file-time-label-compact {
+  display: none;
 }
+
+@media (max-width: 768px) {
+  .file-time-label-full {
+    display: none;
+  }
+
+  .file-time-label-compact {
+    display: inline;
+  }
+}
+
 </style>

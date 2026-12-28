@@ -30,7 +30,6 @@ import (
 	"litepan/internal/cacheretention"
 	"litepan/internal/classifyorganize"
 	"litepan/internal/cloudshare"
-	"litepan/internal/coverextract"
 	"litepan/internal/crosstransfer"
 	"litepan/internal/domain"
 	"litepan/internal/embyproxy"
@@ -38,15 +37,17 @@ import (
 	"litepan/internal/file"
 	"litepan/internal/fnosproxy"
 	"litepan/internal/fusemount"
+	"litepan/internal/hlsproxy"
+	"litepan/internal/localresources"
 	"litepan/internal/logx"
 	"litepan/internal/mediaorganize"
 	"litepan/internal/notification"
 	"litepan/internal/offlinedownload"
 	"litepan/internal/playback"
+	"litepan/internal/plugin"
 	"litepan/internal/quarktv"
 	"litepan/internal/settings"
 	"litepan/internal/share/dav"
-	"litepan/internal/spacecleanup"
 	"litepan/internal/strm"
 	"litepan/internal/strmdelete"
 	"litepan/internal/strmscrape"
@@ -58,6 +59,7 @@ var webFS embed.FS
 
 // Deps 是 API 层所需依赖（只依赖接口/服务，不感知具体存储实现）。
 type Deps struct {
+	AvailableDrivers  driverLister
 	Logs              *logx.Manager
 	AccountSvc        *account.Service
 	AccountProfile    *accountprofile.Service
@@ -92,8 +94,9 @@ type Deps struct {
 	Notifications     *notification.Service
 	Announcement      *announcement.Service
 	BackupRestore     *backuprestore.Service
-	SpaceCleanup      *spacecleanup.Service
-	CoverExtract      *coverextract.Service
+	Plugins           *plugin.Service
+	LocalResources    *localresources.Service
+	Secret            []byte
 	DataDir           string
 	StrmDir           string
 	OnSettingsUpdated func(map[string]string)
@@ -101,6 +104,7 @@ type Deps struct {
 
 // Handler 持有处理请求所需的依赖。
 type Handler struct {
+	availableDrivers  driverLister
 	bootID            string
 	logs              *logx.Manager
 	log               *slog.Logger
@@ -135,8 +139,9 @@ type Handler struct {
 	notifications     *notification.Service
 	announcement      *announcement.Service
 	backupRestore     *backuprestore.Service
-	spaceCleanup      *spacecleanup.Service
-	coverExtract      *coverextract.Service
+	localResources    *localresources.Service
+	plugins           *plugin.Service
+	hlsProxy          *hlsproxy.Service
 	dataDir           string
 	strmDir           string
 	onSettingsUpdated func(map[string]string)
@@ -153,6 +158,7 @@ func NewRouter(d Deps) http.Handler {
 		apiLog = d.Logs.For(logx.ModuleAPI)
 	}
 	h := &Handler{
+		availableDrivers:  d.AvailableDrivers,
 		bootID:            uuid.NewString(),
 		logs:              d.Logs,
 		log:               apiLog,
@@ -187,23 +193,28 @@ func NewRouter(d Deps) http.Handler {
 		notifications:     d.Notifications,
 		announcement:      d.Announcement,
 		backupRestore:     d.BackupRestore,
-		spaceCleanup:      d.SpaceCleanup,
-		coverExtract:      d.CoverExtract,
+		plugins:           d.Plugins,
 		dataDir:           d.DataDir,
 		strmDir:           d.StrmDir,
 		onSettingsUpdated: d.OnSettingsUpdated,
 	}
-
+	h.localResources = d.LocalResources
+	if len(d.Secret) > 0 {
+		h.hlsProxy = hlsproxy.New(d.Secret)
+	}
 	r := chi.NewRouter()
-	r.Use(trackResponseCommit)
 	r.Use(chimw.RequestID)
 	r.Use(h.attachRequestLogger)
+	r.Use(trackResponseCommit)
 	r.Use(h.logSlowDashboardRequests)
 	r.Use(chimw.Recoverer)
 
 	r.Route("/api", func(r chi.Router) {
-		r.Get("/internal/cover-source/{token}", h.coverExtractSource)
 		r.Get("/health", h.health)
+		if h.hlsProxy != nil {
+			r.Get("/hls", h.hlsProxy.ServeHTTP)
+			r.Head("/hls", h.hlsProxy.ServeHTTP)
+		}
 		r.Get("/auth/status", h.authStatus)
 		r.Post("/auth/login", h.authLogin)
 		r.Post("/auth/logout", h.authLogout)
@@ -223,17 +234,43 @@ func NewRouter(d Deps) http.Handler {
 			r.Get("/cache/hit-rate", h.publicCacheHitRate)
 		})
 		r.Route("/open", func(r chi.Router) {
+			// 自动联动 Webhook 已对外使用很久，旧地址继续兼容。
 			r.Post("/automation/events", h.automationWebhook)
+			r.Route("/v1", func(r chi.Router) {
+				r.Post("/automation/events", h.automationWebhook)
+				r.With(h.requireOpenScope("")).Get("/meta", h.openV1Meta)
+				r.With(h.requireOpenScope("")).Get("/media/parse-name", h.openMediaParseName)
+				r.With(h.requireOpenScope("local-resources.read")).Get("/local-resources", h.openLocalResources)
+				r.With(h.requireOpenScope("local-resources.delete")).Post("/local-resources/grants", h.openLocalResourceGrant)
+				r.With(h.requireOpenScope("local-resources.delete")).Post("/local-resources/grants/{grant_id}/commit", h.openLocalResourceCommit)
+				r.With(h.requireOpenScope("local-resources.delete")).Post("/local-resources/backup-temps/cleanup", h.openBackupTempCleanup)
+				r.With(h.requireOpenScope("caches.invalidate")).Post("/caches/invalidate", h.openCacheInvalidate)
+				r.With(h.requireOpenScope("databases.maintenance")).Post("/databases/maintenance", h.openDatabaseMaintenance)
+				r.With(h.requireOpenScope("accounts.read")).Get("/accounts", h.openAccounts)
+				r.With(h.requireOpenScope("files.read")).Get("/files/list", h.openFileList)
+				r.With(h.requireOpenScope("files.read")).Get("/files/info", h.openFileInfo)
+				r.With(h.requireOpenScope("files.stream")).Get("/files/content", h.openFileContent)
+				r.With(h.requireOpenScope("files.upload")).Post("/files/upload", h.openFileUpload)
+				r.With(h.requireOpenScope("files.write")).Post("/files/create-folder", h.openFileCreateFolder)
+				r.With(h.requireOpenScope("files.write")).Post("/files/rename", h.openFileRename)
+				r.With(h.requireOpenScope("files.write")).Post("/files/move", h.openFileMove)
+				r.With(h.requireOpenScope("files.write")).Post("/files/copy", h.openFileCopy)
+				r.With(h.requireOpenScope("files.delete")).Post("/files/delete", h.openFileDelete)
+				r.With(h.requireOpenScope("local-upload.read")).Get("/local-upload/config", h.openLocalUploadConfig)
+				r.With(h.requireOpenScope("local-upload.write")).Post("/local-upload/config", h.openUpdateLocalUploadConfig)
+				r.With(h.requireOpenScope("playback.read")).Post("/playback/describe", h.openPlaybackDescribe)
+				r.With(h.requireOpenScope("playback.read")).Post("/playback/request", h.openPlaybackRequest)
+			})
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(h.requireAdmin)
 			r.Route("/cross-transfer", func(r chi.Router) {
 				r.Get("/routes", h.crossTransferRoutes)
-				r.Post("/scan", h.crossTransferScan)
+				r.Get("/last-route", h.crossTransferLastRoute)
+				r.Put("/last-route", h.crossTransferRememberRoute)
 				r.Post("/scan/stream", h.crossTransferScanStream)
 				r.Post("/probe", h.crossTransferProbe)
 				r.Post("/execute", h.crossTransferExecute)
-				r.Post("/plain-enqueue", h.crossTransferPlainEnqueue)
 				r.Post("/plain-enqueue/stream", h.crossTransferPlainEnqueueStream)
 			})
 			r.Get("/logs", h.listLogs)
@@ -243,7 +280,19 @@ func NewRouter(d Deps) http.Handler {
 			r.Post("/logs/cleanup/keep-today", h.cleanupLogsKeepToday)
 			r.Post("/logs/cleanup/all", h.cleanupLogsAll)
 			r.Route("/admin", func(r chi.Router) {
+				r.Route("/plugins", func(r chi.Router) {
+					r.Get("/", h.listPlugins)
+					r.Post("/inspect", h.inspectPluginPackage)
+					r.Post("/install", h.installPlugin)
+					r.Post("/{id}/toggle", h.togglePlugin)
+					r.Delete("/{id}", h.uninstallPlugin)
+					r.Post("/{id}/tools/{tool}/run", h.runPluginTool)
+					r.Get("/{id}/ui-session", h.pluginUISession)
+					r.Get("/{id}/ui-assets/*", h.pluginUIAsset)
+				})
 				r.Get("/system-config", h.adminSystemConfig)
+				r.Get("/menu-config", h.adminMenuConfig)
+				r.Put("/menu-config", h.adminUpdateMenuConfig)
 				r.Route("/backups", func(r chi.Router) {
 					r.Get("/", h.listBackups)
 					r.Post("/", h.createBackup)
@@ -331,6 +380,8 @@ func NewRouter(d Deps) http.Handler {
 					r.Post("/tasks/{id}/toggle", h.toggleStrmTask)
 					r.Post("/tasks/{id}/run", h.runStrmTaskNow)
 					r.Post("/tasks/{id}/force-stop", h.forceStopStrmTask)
+					r.Get("/tasks/{id}/runs", h.listStrmRuns)
+					r.Get("/tasks/{id}/runs/{run_id}/entries", h.listStrmRunEntries)
 					r.Get("/tasks/{id}/branches", h.listStrmBranches)
 					r.Post("/tasks/{id}/branches", h.createStrmBranch)
 					r.Put("/tasks/{id}/branches/{branch_id}", h.updateStrmBranch)
@@ -356,7 +407,6 @@ func NewRouter(d Deps) http.Handler {
 				})
 				r.Route("/tools/local-upload", func(r chi.Router) {
 					r.Get("/config", h.getLocalUploadConfig)
-					r.Put("/config", h.updateLocalUploadConfig)
 					r.Post("/browse", h.browseLocalUpload)
 					r.Post("/upload", h.createLocalUploadTasks)
 				})
@@ -379,31 +429,10 @@ func NewRouter(d Deps) http.Handler {
 					r.Put("/binding/settings", h.updateQuarkTVBindingSettings)
 					r.Delete("/bind", h.unbindQuarkTV)
 				})
-				r.Route("/tools/cleanup", func(r chi.Router) {
-					r.Post("/scan", h.scanSpaceCleanup)
-					r.Post("/execute", h.executeSpaceCleanup)
-					r.Get("/report", h.latestSpaceCleanupReport)
-				})
-				r.Route("/tools/cover-extract", func(r chi.Router) {
-					r.Put("/enabled", h.updateCoverExtractEnabled)
-					r.Get("/files", h.listCoverExtractFiles)
-					r.Post("/files", h.addCoverExtractFile)
-					r.Delete("/files", h.clearCoverExtractFiles)
-					r.Delete("/files/{id}", h.removeCoverExtractFile)
-					r.Delete("/files/{id}/frames/{frameID}", h.removeCoverFrame)
-					r.Put("/files/{id}/target", h.updateCoverExtractTarget)
-					r.Post("/extract", h.extractCoverFrames)
-					r.Get("/images/{id}", h.coverExtractImage)
-					r.Post("/save", h.saveCoverFrame)
-					r.Post("/save-composed", h.saveComposedCover)
-					r.Get("/runtime", h.coverExtractRuntime)
-					r.Post("/runtime/download", h.downloadCoverExtractRuntime)
-					r.Get("/style", h.getCoverStyle)
-					r.Put("/style", h.putCoverStyle)
-				})
 				r.Route("/media-organize", func(r chi.Router) {
 					r.Get("/tasks", h.listMediaOrganizeTasks)
 					r.Post("/tasks", h.createMediaOrganizeTask)
+					r.Post("/quick-tasks", h.createQuickMediaOrganizeTask)
 					r.Put("/tasks/{id}", h.updateMediaOrganizeTask)
 					r.Delete("/tasks/{id}", h.deleteMediaOrganizeTask)
 					r.Post("/tasks/{id}/plan", h.planMediaOrganizeTask)
@@ -434,6 +463,8 @@ func NewRouter(d Deps) http.Handler {
 					r.Post("/stop", h.stopStrmScrape)
 					r.Get("/progress", h.getStrmScrapeProgress)
 					r.Get("/items", h.listStrmScrapeItems)
+					r.Get("/featured", h.listStrmScrapeFeatured)
+					r.Get("/detail", h.getStrmScrapeWorkDetail)
 					r.Post("/refresh-index", h.refreshStrmScrapeIndex)
 					r.Post("/rematch", h.rematchStrmScrapeItem)
 					r.Post("/rescrape", h.rescrapeStrmScrapeItem)
@@ -508,7 +539,6 @@ func NewRouter(d Deps) http.Handler {
 					r.Post("/torrent/prepare", h.prepareOfflineTorrent)
 					r.Post("/torrent", h.addOfflineTorrent)
 					r.Get("/tasks", h.listOfflineDownloadTasks)
-					r.Post("/tasks/refresh", h.refreshOfflineDownloadTasks)
 					r.Post("/tasks/batch-delete", h.batchDeleteOfflineDownloadTasks)
 					r.Delete("/tasks/{taskID}", h.deleteOfflineDownloadTask)
 				})

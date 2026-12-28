@@ -14,6 +14,7 @@ import { toast } from "@/composables/useToast";
 import { useSettingsLoad } from "@/composables/useSettingsLoad";
 import { useAdminPageLoading } from "@/composables/useAdminLoadingBar";
 import { useSectionTabRoute } from "@/composables/useSectionTabRoute";
+import { getAdminPageTabs } from "@/config/adminMenu";
 import { useSettingsPageDirty } from "@/composables/useSettingsPageDirty";
 import { useSettingsSave } from "@/composables/useSettingsForm";
 import { useAuthStore } from "@/stores/auth";
@@ -23,10 +24,11 @@ import AppInput from "@/components/base/AppInput.vue";
 import AppSelect from "@/components/base/AppSelect.vue";
 import SettingsSegment from "@/components/admin/SettingsSegment.vue";
 import SettingsBoolSegment from "@/components/admin/SettingsBoolSegment.vue";
-import SectionTabBar from "@/components/admin/SectionTabBar.vue";
+import AppTabBar from "@/components/base/AppTabBar.vue";
 import SettingsCard from "@/components/admin/SettingsCard.vue";
 import SettingsRow from "@/components/admin/SettingsRow.vue";
 import SettingsHelpTooltip from "@/components/admin/SettingsHelpTooltip.vue";
+import AdminSaveDock from "@/components/admin/AdminSaveDock.vue";
 import ApiKeySettings from "@/components/admin/ApiKeySettings.vue";
 import SvgIcon from "@/components/icons/SvgIcon.vue";
 import TwoFactorSettings from "@/components/admin/TwoFactorSettings.vue";
@@ -101,6 +103,7 @@ const { saving, runSave } = useSettingsSave();
 const categories = ref<SettingCategory[]>([]);
 const items = ref<SettingItem[]>([]);
 const settingsLoaded = ref(false);
+const systemConfigLoaded = ref(false);
 const form = reactive<Record<string, string>>({});
 const original = reactive<Record<string, string>>({});
 
@@ -131,18 +134,12 @@ const homepageOriginal = reactive({
   header_effects_enabled: true,
   index_strm_auto_detect_enabled: true,
 });
-const apiKeySettingsRef = ref<InstanceType<typeof ApiKeySettings> | null>(null);
-const apiKeyToolbar = reactive({ loading: true, keyCount: 0, maxKeys: 10 });
-const apiKeyAddDisabled = computed(
-  () => apiKeyToolbar.loading || apiKeyToolbar.keyCount >= apiKeyToolbar.maxKeys,
+const tabs = computed(() =>
+  getAdminPageTabs("settings").map((tab) => ({
+    ...tab,
+    disabled: props.forcePasswordChange && tab.key !== SECURITY_TAB,
+  })),
 );
-
-const tabs = computed(() => [
-  { key: SECURITY_TAB, label: "账号安全" },
-  { key: HOMEPAGE_TAB, label: "首页设置" },
-  { key: SERVICE_TAB, label: "其他设置", disabled: props.forcePasswordChange },
-  { key: API_KEYS_TAB, label: "API 秘钥", disabled: props.forcePasswordChange },
-]);
 
 const systemItems = computed(() => items.value.filter((it) => it.category === "system"));
 const accountDisplayItems = computed(() => items.value.filter((it) => it.category === "account_display"));
@@ -184,6 +181,7 @@ const servicesDirty = computed(() => systemChangedCount.value > 0);
 function revertSecurityDraft() {
   securityForm.admin_username = securityOriginal.admin_username;
   securityForm.session_timeout = securityOriginal.session_timeout;
+  securityForm.public_index_enabled = securityOriginal.public_index_enabled;
   newPassword.value = "";
   confirmPassword.value = "";
 }
@@ -239,9 +237,9 @@ const accentColor = computed(() => {
 });
 
 const canSave = computed(() => {
-  if (isSecurityTab.value) return securityDirty.value && !passwordsMismatch.value;
-  if (isHomepageTab.value) return homepageDirty.value;
-  if (isServicesTab.value) return servicesDirty.value;
+  if (isSecurityTab.value) return systemConfigLoaded.value && securityDirty.value && !passwordsMismatch.value;
+  if (isHomepageTab.value) return systemConfigLoaded.value && homepageDirty.value;
+  if (isServicesTab.value) return settingsLoaded.value && servicesDirty.value;
   return false;
 });
 
@@ -307,6 +305,7 @@ function applySystemConfig(config: {
   homepageOriginal.header_effects_enabled = homepageForm.header_effects_enabled;
   homepageForm.index_strm_auto_detect_enabled = config.index_strm_auto_detect_enabled ?? true;
   homepageOriginal.index_strm_auto_detect_enabled = homepageForm.index_strm_auto_detect_enabled;
+  systemConfigLoaded.value = true;
 }
 
 async function loadSystemConfig() {
@@ -352,6 +351,10 @@ onBeforeUnmount(() => {
 });
 
 async function saveSecurity() {
+  if (!systemConfigLoaded.value) {
+    toast.error("系统配置尚未加载成功，请重试");
+    return;
+  }
   if (props.forcePasswordChange && !newPassword.value) {
     toast.error("当前管理员密码需要升级，请先设置新密码");
     return;
@@ -386,9 +389,12 @@ async function saveSecurity() {
 }
 
 async function saveHomepage() {
+  if (!systemConfigLoaded.value) {
+    toast.error("系统配置尚未加载成功，请重试");
+    return;
+  }
   await runSave(async () => {
     await updateCredentials({
-      admin_username: securityForm.admin_username.trim(),
       index_account_switch_mode: homepageForm.index_account_switch_mode,
       compact_home_enabled: homepageForm.compact_home_enabled,
       admin_home_return_mode: homepageForm.admin_home_return_mode,
@@ -404,6 +410,10 @@ async function saveHomepage() {
 }
 
 async function saveServices() {
+  if (!settingsLoaded.value) {
+    toast.error("系统设置尚未加载成功，请重试");
+    return;
+  }
   if (!servicesDirty.value) return;
   await runSave(async () => {
     const changed: Record<string, string> = {};
@@ -432,29 +442,9 @@ async function submit() {
 </script>
 
 <template>
-  <div class="settings">
-    <SectionTabBar :model-value="activeTab" :tabs="tabs" @update:model-value="setActiveTab">
-      <template #actions>
-        <AppButton
-          v-if="isApiKeysTab"
-          type="button"
-          variant="primary"
-          :disabled="apiKeyAddDisabled"
-          @click="apiKeySettingsRef?.openCreate()"
-        >
-          新增秘钥
-        </AppButton>
-        <AppButton
-          v-else
-          type="button"
-          variant="primary"
-          :disabled="!canSave || saving"
-          @click="submit"
-        >
-          {{ saving ? "保存中…" : "保存改动" }}
-        </AppButton>
-      </template>
-    </SectionTabBar>
+  <div class="settings" :class="{ 'settings--save-dock': settingsDirty }">
+    <AppTabBar :model-value="activeTab" :tabs="tabs" @update:model-value="setActiveTab">
+    </AppTabBar>
 
     <template v-if="!loading">
       <div v-if="isSecurityTab && canBootstrapRestore" class="bootstrap-restore-card">
@@ -521,6 +511,9 @@ async function submit() {
               <span>确认新密码</span>
             </div>
           </template>
+          <template #status>
+            <span v-if="passwordsMismatch" class="field-error-inline" role="status">两次输入的密码不一致</span>
+          </template>
           <template #control>
             <div class="field-text">
               <AppInput
@@ -530,7 +523,6 @@ async function submit() {
                 autocomplete="new-password"
                 ignore-autofill
               />
-              <p v-if="passwordsMismatch" class="field-error">两次输入的密码不一致</p>
             </div>
           </template>
         </SettingsRow>
@@ -810,11 +802,17 @@ async function submit() {
 
       <ApiKeySettings
         v-else-if="isApiKeysTab"
-        ref="apiKeySettingsRef"
         :accent="accentColor"
-        @toolbar-state="Object.assign(apiKeyToolbar, $event)"
       />
     </template>
+
+    <AdminSaveDock
+      :visible="settingsDirty"
+      :saving="saving"
+      :save-disabled="!canSave"
+      @save="submit"
+      @discard="revertCurrentTab()"
+    />
   </div>
 </template>
 
@@ -833,6 +831,10 @@ async function submit() {
 
 .settings {
   padding-bottom: 24px;
+}
+
+.settings--save-dock {
+  padding-bottom: 98px;
 }
 
 .bootstrap-restore-card {
@@ -874,11 +876,11 @@ async function submit() {
   line-height: 1.55;
 }
 
-.field-error {
-  margin: 6px 0 0;
-  font-size: 12px;
+.field-error-inline {
   color: #dc2626;
-  text-align: right;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
 }
 
 .field-text,

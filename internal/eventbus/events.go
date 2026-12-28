@@ -28,6 +28,8 @@ type FileMutated struct {
 	ModTime     time.Time
 	FileIDs     []string
 	OldParentID string
+	// CacheHandled 表示发布者已同步处理过缓存失效，cache cleaner 收到后跳过重复处理。
+	CacheHandled bool
 }
 
 // OfflineDownloadCompleted 离线下载任务首次进入成功状态。
@@ -38,6 +40,23 @@ type OfflineDownloadCompleted struct {
 	TargetDisplayPath string
 	FileID            string
 	FileName          string
+}
+
+// MediaOrganizeCompleted 表示手动执行的整理任务成功产生变更。
+type MediaOrganizeCompleted struct {
+	TaskID  string
+	Summary map[string]any
+}
+
+// StrmUpdated 表示一次 STRM 扫描或当前目录生成实际新增或更新了 STRM 文件。
+type StrmUpdated struct {
+	TaskID         int64
+	TaskName       string
+	AccountID      int64
+	GeneratedCount int64
+	UpdatedCount   int64
+	RemovedCount   int64
+	Source         string
 }
 
 // NotificationCreated 新通知产生。

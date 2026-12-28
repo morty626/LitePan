@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"time"
 
 	"litepan/internal/domain"
@@ -39,13 +40,19 @@ func (r *strmTaskRepo) Update(ctx context.Context, task *domain.StrmTask) error 
 		 SET name=?,account_id=?,parent_id=?,path=?,recursive=?,scan_interval=?,scan_mode=?,extensions=?,output_folder=?,group_dir=?,
 		     api_interval=?,exclude_dir_keywords=?,exclude_file_keywords=?,sync_metadata=?,branch_check_enabled=?,
 		     time_window_enabled=?,time_start=?,time_end=?,schedule_mode=?,
-		     status=?,paused_reason=?,error_message=?,updated_at=CURRENT_TIMESTAMP
+		     status=?,paused_reason=?,error_message=?,
+		     initial_scan_done=CASE
+		         WHEN account_id<>? OR parent_id<>? OR path<>? THEN 0
+		         ELSE MAX(initial_scan_done,?)
+		     END,
+		     updated_at=CURRENT_TIMESTAMP
 		 WHERE id=?`,
 		task.Name, task.AccountID, task.ParentID, task.Path, boolToInt(task.Recursive), task.ScanInterval,
 		task.ScanMode, task.Extensions, task.OutputFolder, task.GroupDir,
 		task.ApiInterval, task.ExcludeDirKeywords, task.ExcludeFileKeywords, boolToInt(task.SyncMetadata),
 		boolToInt(task.BranchCheckEnabled), boolToInt(task.TimeWindowEnabled), task.TimeStart, task.TimeEnd,
-		task.ScheduleMode, task.Status, task.PausedReason, task.ErrorMessage, task.ID)
+		task.ScheduleMode, task.Status, task.PausedReason, task.ErrorMessage,
+		task.AccountID, task.ParentID, task.Path, boolToInt(task.InitialScanDone), task.ID)
 	return wrapDB(err)
 }
 
@@ -98,18 +105,19 @@ func (r *strmTaskRepo) UpdateScan(ctx context.Context, id int64, patch domain.St
 		`UPDATE strm_tasks
 		 SET status=?,paused_reason=?,error_message=?,
 		     scanned_count=?,generated_count=?,updated_count=?,removed_count=?,
-		     last_scan=?,last_scan_status=?,updated_at=CURRENT_TIMESTAMP
+		     last_scan=?,last_scan_status=?,initial_scan_done=MAX(initial_scan_done,?),updated_at=CURRENT_TIMESTAMP
 		 WHERE id=?`,
 		patch.Status, patch.PausedReason, patch.ErrorMessage,
 		patch.ScannedCount, patch.GeneratedCount, patch.UpdatedCount, patch.RemovedCount,
-		tsValue(patch.LastScan), patch.LastScanStatus, id)
+		tsValue(patch.LastScan), patch.LastScanStatus, boolToInt(patch.InitialScanDone), id)
 	return wrapDB(err)
 }
 
 const selectStrmTaskCols = `SELECT id,name,account_id,parent_id,path,recursive,scan_interval,scan_mode,extensions,output_folder,group_dir,
        api_interval,exclude_dir_keywords,exclude_file_keywords,sync_metadata,branch_check_enabled,
        time_window_enabled,time_start,time_end,schedule_mode,
-       status,paused_reason,error_message,scanned_count,generated_count,updated_count,removed_count,last_scan,last_scan_status,created_at,updated_at
+       status,paused_reason,error_message,scanned_count,generated_count,updated_count,removed_count,last_scan,last_scan_status,
+       initial_scan_done,created_at,updated_at
 FROM strm_tasks`
 
 func scanStrmTask(s rowScanner) (*domain.StrmTask, error) {
@@ -130,7 +138,7 @@ func scanStrmTask(s rowScanner) (*domain.StrmTask, error) {
 		&timeWindow, &task.TimeStart, &task.TimeEnd, &task.ScheduleMode,
 		&task.Status, &task.PausedReason, &task.ErrorMessage,
 		&task.ScannedCount, &task.GeneratedCount, &task.UpdatedCount, &task.RemovedCount,
-		&lastScan, &task.LastScanStatus, &createdAt, &updatedAt,
+		&lastScan, &task.LastScanStatus, &task.InitialScanDone, &createdAt, &updatedAt,
 	)
 	if err != nil {
 		return nil, wrapDB(err)
@@ -235,6 +243,10 @@ func scanStrmBranch(s rowScanner) (*domain.StrmBranch, error) {
 	)
 	if err != nil {
 		return nil, wrapDB(err)
+	}
+	// 旧版从网盘根目录选择分支时，路径会多一个前导斜杠。
+	if strings.HasPrefix(b.Path, "//") {
+		b.Path = "/" + strings.TrimLeft(b.Path, "/")
 	}
 	b.Recursive = recursive != 0
 	b.ExpiresAt = parseTS(expiresAt)

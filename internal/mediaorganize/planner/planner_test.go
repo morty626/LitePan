@@ -9,9 +9,11 @@ import (
 	"testing"
 
 	"litepan/internal/domain"
+	"litepan/internal/mediaorganize"
 	"litepan/internal/mediaorganize/moplan"
 	"litepan/internal/mediaorganize/planner"
 	"litepan/internal/mediaorganize/rules"
+	"litepan/internal/mediaorganize/tmdb"
 )
 
 type mockFS struct {
@@ -603,6 +605,137 @@ func TestExplicitIdentityYearSelectsExactTMDBVersion(t *testing.T) {
 	t.Fatalf("未生成媒体文件整理动作：actions=%+v skipped=%+v", plan.Actions, plan.Skipped)
 }
 
+type taggedTMDBMock struct {
+	mockTMDB
+	details    map[string]string
+	lookupErrs map[string]error
+	lookups    map[string]int
+}
+
+func (m *taggedTMDBMock) Lookup(_ context.Context, id, mediaType string) (json.RawMessage, error) {
+	m.lookups[mediaType+"/"+id]++
+	return json.RawMessage(m.details[mediaType]), m.lookupErrs[mediaType]
+}
+
+func TestTaggedTMDBIDSelectsMediaType(t *testing.T) {
+	const movie = `{"id":304083,"title":"Claire Makes It Big","release_date":"1999-04-27"}`
+	const show = `{"id":304083,"name":"此刻的生活","original_name":"此刻的生活","first_air_date":"2026-12-03","seasons":[{"season_number":1,"air_date":"2026-12-03"}]}`
+	const taggedShow = "此刻的生活 (2026) {[tmdbid=304083;type=tv;s=1]}"
+	for _, tt := range []struct {
+		name, dir, file, movie, tv         string
+		mode, wantKind, wantName, wantSkip string
+		movieErr, tvErr                    error
+		quick, move, previous              bool
+	}{
+		{name: "整理任务单集", dir: taggedShow, file: "09.mkv", movie: movie, tv: show, wantKind: "tv", wantName: "S01E09"},
+		{name: "右键原地整理", dir: taggedShow, file: "09.mkv", movie: movie, tv: show, wantKind: "tv", wantName: "S01E09", quick: true, previous: true},
+		{name: "右键移动整理", dir: "此刻的生活 (2026) {tmdb-304083}", file: "08.mkv", movie: movie, tv: show, wantKind: "tv", wantName: "S01E08", quick: true, move: true},
+		{name: "电影标题优先于剧集特征", dir: "Claire.Makes.It.Big (1999) {tmdb-304083}", file: "S01E09.mkv", movie: movie, tv: show, wantKind: "movie", wantName: "Claire Makes It Big"},
+		{name: "原名命中优先于同年不同名", dir: "此刻的生活 (1999) {tmdb-304083}", file: "09.mkv", movie: movie, tv: `{"id":304083,"name":"Life at This Moment","original_name":"此刻的生活","first_air_date":"2026-12-03"}`, wantKind: "tv", wantName: "S01E09"},
+		{name: "片名相同按年份区分", dir: "同名作品 (2026) {tmdb-304083}", file: "09.mkv", movie: `{"id":304083,"title":"同名作品","release_date":"1999-04-27"}`, tv: `{"id":304083,"name":"同名作品","first_air_date":"2026-12-03"}`, wantKind: "tv", wantName: "S01E09"},
+		{name: "片名年份都不同按剧集特征区分", dir: "自定义名称 (2020) {tmdb-304083}", file: "S01E09.mkv", movie: movie, tv: show, wantKind: "tv", wantName: "S01E09"},
+		{name: "片名年份都不同且只有数字请手动匹配", dir: "自定义名称 (2020) {tmdb-304083}", file: "09.mkv", movie: movie, tv: show},
+		{
+			name: "只在电影存在且本地空片名", file: "{tmdb-304083}.mkv",
+			movie: movie, tvErr: tmdb.ErrNotFound, wantKind: "movie", wantName: "Claire Makes It Big",
+		},
+		{
+			name: "只在剧集存在且右键整理乱片名", dir: "临时压制版 (2020) {tmdb-304083}", file: "09.mkv",
+			tv: show, movieErr: tmdb.ErrNotFound, wantKind: "tv", wantName: "S01E09", quick: true,
+		},
+		{
+			name: "剧集暂时超时且电影片名吻合", dir: "Claire Makes It Big (1999) {tmdb-304083}", file: "09.mkv",
+			movie: movie, tvErr: context.DeadlineExceeded, wantSkip: "请稍后重试",
+		},
+		{
+			name: "电影暂时限流且剧集片名和集号吻合", dir: taggedShow, file: "S01E09.mkv",
+			tv: show, movieErr: errors.New("tmdb: http status 429"), wantSkip: "请稍后重试",
+		},
+		{
+			name: "电影明确不存在且剧集超时", dir: taggedShow, file: "09.mkv",
+			movieErr: tmdb.ErrNotFound, tvErr: context.DeadlineExceeded, wantSkip: "请稍后重试",
+		},
+		{name: "显式指定电影", dir: taggedShow, file: "09.mkv", movie: movie, tv: show, mode: "movie", wantKind: "movie", wantName: "Claire Makes It Big"},
+		{name: "指定编号与返回编号不一致时保留原位", dir: taggedShow, file: "S01E09.mkv", tv: `{"id":304084,"name":"此刻的生活","first_air_date":"2026-12-03"}`, wantSkip: "未匹配 TMDB"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fs := &mockFS{dirs: map[string][]domain.FileItem{
+				"root": {{ID: "work", Name: tt.dir, IsDir: true}},
+				"work": {{ID: "file", Name: tt.file}},
+			}}
+			if tt.dir == "" {
+				fs.dirs["root"] = fs.dirs["work"]
+			}
+			if tt.previous {
+				fs.dirs["work"] = append(fs.dirs["work"],
+					domain.FileItem{ID: "extra", Name: "10.mkv"},
+					domain.FileItem{ID: "season", Name: "Season 01", IsDir: true},
+				)
+				fs.dirs["season"] = []domain.FileItem{
+					{ID: "old", Name: "此刻的生活 (2026) S01E08 {tmdb-304083}.mkv"},
+				}
+			}
+			tmdb := &taggedTMDBMock{
+				details:    map[string]string{"movie": tt.movie, "tv": tt.tv},
+				lookupErrs: map[string]error{"movie": tt.movieErr, "tv": tt.tvErr},
+				lookups:    map[string]int{},
+			}
+			tmdb.searchFn = func(string, *int) []map[string]any {
+				t.Error("显式指定 TMDB ID 后不应搜索其他 ID")
+				return nil
+			}
+			cfg := planner.TaskConfig{
+				TargetDirectoryID: "root", ActionType: "rename", MediaType: tt.mode,
+				RenameMarker: "tmdb", UseTMDB: true, Recursive: true,
+			}
+			if tt.quick {
+				cfg.TargetDirectoryID, cfg.SourceParentID = "work", "root"
+			}
+			if tt.move {
+				cfg.ActionType, cfg.TargetRootID = "move", "target"
+			}
+			settings := planner.Settings{"mo_tmdb_api_key": "test-key", "mo_tmdb_request_interval_ms": 1}
+			plan, err := planner.New(t.Context(), fs, 1, cfg, settings, "test", tmdb, nil, nil, nil).Build()
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantTVLookups := 1
+			if tt.mode == "movie" {
+				wantTVLookups = 0
+			}
+			if tmdb.lookups["movie/304083"] != 1 || tmdb.lookups["tv/304083"] != wantTVLookups {
+				t.Fatalf("TMDB 查询次数不符：%v", tmdb.lookups)
+			}
+			if tt.tv == show && tmdb.seasonCalls != 0 {
+				t.Fatal("已拿到季列表，不应再请求剧集详情")
+			}
+			if tt.wantKind == "" {
+				wantSkip := tt.wantSkip
+				if wantSkip == "" {
+					wantSkip = "请手动匹配"
+				}
+				if len(plan.Actions) != 0 || len(plan.Skipped) != 1 ||
+					!strings.Contains(fmt.Sprint(plan.Skipped[0]["reason"]), wantSkip) {
+					t.Fatalf("类型无法确定时应提示 %q，actions=%+v skipped=%+v", wantSkip, plan.Actions, plan.Skipped)
+				}
+				return
+			}
+			for _, action := range plan.Actions {
+				if action.SourceID != "file" {
+					continue
+				}
+				if action.Status == "skipped" || action.Metadata["media_kind"] != tt.wantKind ||
+					action.Metadata["tmdb_id"] != "304083" || !strings.Contains(action.TargetName, tt.wantName) ||
+					(tt.wantKind == "movie" && strings.Contains(action.TargetName, "S01E09")) {
+					t.Fatalf("整理动作不符：%+v", action)
+				}
+				return
+			}
+			t.Fatalf("未生成新文件的整理动作：actions=%+v skipped=%+v", plan.Actions, plan.Skipped)
+		})
+	}
+}
+
 func TestScatteredFileCreatesEnsureDir(t *testing.T) {
 	fs := &mockFS{dirs: map[string][]domain.FileItem{
 		"root": {
@@ -773,6 +906,82 @@ func TestMovePlanIncludesMetaFollowers(t *testing.T) {
 	}
 }
 
+func TestMovePlanIncludesTVRootMetaFollower(t *testing.T) {
+	fs := &mockFS{dirs: map[string][]domain.FileItem{
+		"root": {
+			{ID: "target", Name: "整理目标", IsDir: true},
+			{ID: "show", Name: "测试剧", IsDir: true},
+		},
+		"show": {
+			{ID: "tvshow", Name: "tvshow.nfo"},
+			{ID: "poster", Name: "poster.jpg"},
+			{ID: "season1", Name: "Season 1", IsDir: true},
+		},
+		"season1": {{ID: "ep1", Name: "测试剧.S01E01.mkv"}},
+		"target":  {},
+	}}
+	p := planner.New(
+		context.Background(), fs, 1,
+		planner.TaskConfig{
+			TargetDirectoryID:  "root",
+			TargetRootID:       "target",
+			ActionType:         "move",
+			MediaType:          "tv",
+			Recursive:          true,
+			FileExtensions:     "mkv",
+			MetadataExtensions: "nfo;jpg",
+		},
+		planner.Settings{},
+		"task-tv-root-meta", nil, nil, nil, nil,
+	)
+	plan, err := p.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	followers, _ := plan.Diagnostics["meta_followers"].([]map[string]any)
+	var tvRoot map[string]any
+	for _, entry := range followers {
+		if entry["scope"] == "tv_root" {
+			tvRoot = entry
+			break
+		}
+	}
+	if tvRoot == nil {
+		t.Fatalf("TV move 计划缺少作品根元数据 follower：%#v", followers)
+	}
+	if tvRoot["source_dir_id"] != "show" || tvRoot["group_uid"] == "" {
+		t.Fatalf("作品根 follower 的源目录或组标识不正确：%#v", tvRoot)
+	}
+	dependOn, _ := tvRoot["depend_on"].(string)
+	var workDir *moplan.PlanAction
+	for i := range plan.Actions {
+		if plan.Actions[i].ID == dependOn {
+			workDir = &plan.Actions[i]
+			break
+		}
+	}
+	if workDir == nil || workDir.Metadata["is_work_dir"] != true {
+		t.Fatalf("作品根 follower 应依赖作品目录动作：depend_on=%q action=%+v", dependOn, workDir)
+	}
+	data, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := moplan.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, entry := range parsed.Diagnostics["meta_followers"].([]map[string]any) {
+		if entry["scope"] == "tv_root" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("作品根 follower 经计划 JSON 往返后丢失")
+	}
+}
+
 func TestRenamePlanDedupesSeasonDirRename(t *testing.T) {
 	files := make([]domain.FileItem, 0, 13)
 	for i := 1; i <= 13; i++ {
@@ -822,6 +1031,25 @@ func TestRenamePlanDedupesSeasonDirRename(t *testing.T) {
 }
 
 func TestRenamePlanSkipsAlreadyOrganizedTVFiles(t *testing.T) {
+	checkOrganizedTVRename(t, &mockTMDB{
+		lookupFn: func(id string) map[string]any {
+			if id == "281392" {
+				return map[string]any{"id": 281392, "name": "钢铁森林", "original_name": "钢铁森林", "first_air_date": "2026-01-01"}
+			}
+			return nil
+		},
+	})
+}
+
+func TestRenamePlanSkipsAlreadyOrganizedTVFilesWhenTMDBFails(t *testing.T) {
+	checkOrganizedTVRename(t, &mockTMDB{
+		lookupErr: errors.New("tmdb lookup unavailable"),
+		searchErr: errors.New("tmdb search unavailable"),
+	})
+}
+
+func checkOrganizedTVRename(t *testing.T, tmdb *mockTMDB) {
+	t.Helper()
 	files := make([]domain.FileItem, 0, 3)
 	for i := 1; i <= 3; i++ {
 		files = append(files, domain.FileItem{
@@ -848,14 +1076,7 @@ func TestRenamePlanSkipsAlreadyOrganizedTVFiles(t *testing.T) {
 		},
 		planner.Settings{"mo_tmdb_api_key": "test-key"},
 		"task-test",
-		&mockTMDB{
-			lookupFn: func(id string) map[string]any {
-				if id == "281392" {
-					return map[string]any{"id": 281392, "name": "钢铁森林", "original_name": "钢铁森林", "first_air_date": "2026-01-01"}
-				}
-				return nil
-			},
-		},
+		tmdb,
 		func(string) {},
 		nil,
 		func() error { return nil },
@@ -1277,58 +1498,6 @@ func TestRenamePlanMovesStructuredScatteredMovieIntoTMDBDir(t *testing.T) {
 	}
 }
 
-func TestRenamePlanSkipsAlreadyOrganizedTVFilesWhenTMDBFails(t *testing.T) {
-	files := make([]domain.FileItem, 0, 3)
-	for i := 1; i <= 3; i++ {
-		files = append(files, domain.FileItem{
-			ID:   fmt.Sprintf("ep%02d", i),
-			Name: fmt.Sprintf("钢铁森林 (2026) S01E%02d [2160p H.265 DDP 5.1].mkv", i),
-		})
-	}
-	fs := &mockFS{dirs: map[string][]domain.FileItem{
-		"root":    {{ID: "show", Name: "钢铁森林 (2026) {tmdb-281392}", IsDir: true}},
-		"show":    {{ID: "season1", Name: "Season 01", IsDir: true}},
-		"season1": files,
-	}}
-	p := planner.New(
-		context.Background(),
-		fs,
-		1,
-		planner.TaskConfig{
-			TargetDirectoryID: "root",
-			ActionType:        "rename",
-			MediaType:         "auto",
-			RenameMarker:      "off",
-			UseTMDB:           true,
-			Recursive:         true,
-		},
-		planner.Settings{"mo_tmdb_api_key": "test-key"},
-		"task-test",
-		&mockTMDB{
-			lookupErr: errors.New("tmdb lookup unavailable"),
-			searchErr: errors.New("tmdb search unavailable"),
-		},
-		func(string) {},
-		nil,
-		func() error { return nil },
-	)
-	plan, err := p.Build()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(plan.Actions) != 0 {
-		t.Fatalf("want no actions for already organized files, got %+v", plan.Actions)
-	}
-	if len(plan.Skipped) != len(files) {
-		t.Fatalf("want %d skipped files, got %d: %+v", len(files), len(plan.Skipped), plan.Skipped)
-	}
-	for _, item := range plan.Skipped {
-		if item["reason"] != "已整理" {
-			t.Fatalf("skip reason = %v, want 已整理", item["reason"])
-		}
-	}
-}
-
 func TestRenamePlanSkipsTMDBMarkedTVFiles(t *testing.T) {
 	files := make([]domain.FileItem, 0, 3)
 	for i := 1; i <= 3; i++ {
@@ -1573,16 +1742,20 @@ func TestPromotedMovieMoveCreatesMoveAndRenameDir(t *testing.T) {
 			{ID: "d_anime", Name: "动漫", IsDir: true},
 		},
 		"d_anime": {
-			{ID: "d_show", Name: "某电视剧", IsDir: true},
+			{ID: "d_show", Name: "某电视剧 {tmdb-304083}", IsDir: true},
 		},
 		"d_show": {
-			{ID: "d_movie", Name: "独立电影 你的名字", IsDir: true},
+			{ID: "d_movie", Name: "独立电影 你的名字 (2016)", IsDir: true},
 		},
 		"d_movie": {
 			{ID: "f1", Name: "你的名字.mkv"},
 		},
 	}}
 	tmdb := &mockTMDB{
+		lookupFn: func(id string) map[string]any {
+			t.Errorf("独立电影不应继承外层电视剧 ID %s", id)
+			return nil
+		},
 		searchFn: func(query string, year *int) []map[string]any {
 			if strings.Contains(query, "你的名字") {
 				return []map[string]any{
@@ -2017,48 +2190,15 @@ func TestMovePlanDeletesEmptyCategoryDirsAfterWholeAndFileMoves(t *testing.T) {
 }
 
 func TestMovePlanToleratesFetchTVSeasonsFailureForOrganizedTV(t *testing.T) {
-	filename := "钢铁森林 (2026) S01E01 [2160p H.265 DDP 5.1].mkv"
-	fs := &mockFS{dirs: map[string][]domain.FileItem{
-		"root": {
-			{ID: "show", Name: "钢铁森林 (2026) {tmdb-281392}", IsDir: true},
-			{ID: "target", Name: "新目标", IsDir: true},
+	plan := organizedTVMovePlan(t, &mockTMDB{
+		lookupFn: func(id string) map[string]any {
+			if id == "281392" {
+				return map[string]any{"id": 281392, "name": "钢铁森林", "original_name": "钢铁森林", "first_air_date": "2026-01-01"}
+			}
+			return nil
 		},
-		"show":    {{ID: "season1", Name: "Season 01", IsDir: true}},
-		"season1": {{ID: "ep01", Name: filename}},
-		"target":  {},
-	}}
-	p := planner.New(
-		context.Background(),
-		fs,
-		1,
-		planner.TaskConfig{
-			TargetDirectoryID: "root",
-			TargetRootID:      "target",
-			ActionType:        "move",
-			MediaType:         "auto",
-			RenameMarker:      "off",
-			UseTMDB:           true,
-			Recursive:         true,
-		},
-		planner.Settings{"mo_tmdb_api_key": "test-key"},
-		"task-test",
-		&mockTMDB{
-			lookupFn: func(id string) map[string]any {
-				if id == "281392" {
-					return map[string]any{"id": 281392, "name": "钢铁森林", "original_name": "钢铁森林", "first_air_date": "2026-01-01"}
-				}
-				return nil
-			},
-			seasonsErr: errors.New("seasons api down"),
-		},
-		func(string) {},
-		nil,
-		func() error { return nil },
-	)
-	plan, err := p.Build()
-	if err != nil {
-		t.Fatalf("organized move plan should tolerate seasons failure: %v", err)
-	}
+		seasonsErr: errors.New("seasons api down"),
+	})
 	var fileAction *moplan.PlanAction
 	for i := range plan.Actions {
 		if plan.Actions[i].SourceID == "ep01" {
@@ -2069,9 +2209,23 @@ func TestMovePlanToleratesFetchTVSeasonsFailureForOrganizedTV(t *testing.T) {
 	if fileAction == nil {
 		t.Fatalf("expected file move action, actions=%+v", plan.Actions)
 	}
+	if got := fmt.Sprint(fileAction.Metadata["tmdb_id"]); got != "281392" {
+		t.Fatalf("tmdb_id = %q, want 281392", got)
+	}
 }
 
 func TestMovePlanRequiresVerificationOfExistingTMDBID(t *testing.T) {
+	plan := organizedTVMovePlan(t, &mockTMDB{
+		lookupErr: errors.New("lookup down"),
+		searchErr: errors.New("search down"),
+	})
+	if len(plan.Actions) != 0 || len(plan.Skipped) != 1 || plan.Skipped[0]["reason"] != "未匹配 TMDB" {
+		t.Fatalf("旧 ID 无法查证时应跳过: %+v", plan)
+	}
+}
+
+func organizedTVMovePlan(t *testing.T, tmdb *mockTMDB) *moplan.Plan {
+	t.Helper()
 	filename := "钢铁森林 (2026) S01E01 [2160p H.265 DDP 5.1].mkv"
 	fs := &mockFS{dirs: map[string][]domain.FileItem{
 		"root": {
@@ -2097,10 +2251,7 @@ func TestMovePlanRequiresVerificationOfExistingTMDBID(t *testing.T) {
 		},
 		planner.Settings{"mo_tmdb_api_key": "test-key"},
 		"task-test",
-		&mockTMDB{
-			lookupErr: errors.New("lookup down"),
-			searchErr: errors.New("search down"),
-		},
+		tmdb,
 		func(string) {},
 		nil,
 		func() error { return nil },
@@ -2109,9 +2260,7 @@ func TestMovePlanRequiresVerificationOfExistingTMDBID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.Actions) != 0 || len(plan.Skipped) != 1 || plan.Skipped[0]["reason"] != "未匹配 TMDB" {
-		t.Fatalf("旧 ID 无法查证时应跳过: %+v", plan)
-	}
+	return plan
 }
 
 func TestDirSeasonFallbackFromDirName(t *testing.T) {
@@ -2149,5 +2298,169 @@ func TestDirSeasonFallbackFromDirName(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected relocate action for f1, actions=%+v", plan.Actions)
+	}
+}
+
+func TestQuickRenameIncludesSelectedTVWork(t *testing.T) {
+	for _, tc := range []struct {
+		name, episode string
+		useTMDB       bool
+	}{
+		{name: "自动匹配", episode: "剥茧.2025.S01E01.1080p.mkv", useTMDB: true},
+		{name: "分集已整理", episode: "剥茧 (2025) S01E01 {tmdb-123456}.mkv"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := &stalePlanFS{
+				mockFS: mockFS{dirs: map[string][]domain.FileItem{
+					"library": {
+						{ID: "show", Name: "剥茧 (2025)", IsDir: true},
+						{ID: "other", Name: "其他作品 (2025)", IsDir: true},
+					},
+					"show": {{ID: "s1", Name: "Season 01", IsDir: true}},
+					"s1":   {{ID: "ep1", Name: tc.episode}},
+				}},
+				cached:    map[string][]domain.FileItem{},
+				refreshes: map[string]int{},
+			}
+			tmdb := &mockTMDB{
+				searchFn: func(query string, _ *int) []map[string]any {
+					if query != "剥茧" {
+						return nil
+					}
+					return []map[string]any{{"id": 123456, "name": "剥茧", "original_name": "剥茧", "first_air_date": "2025-12-29"}}
+				},
+			}
+			p := planner.New(t.Context(), fs, 1, planner.TaskConfig{
+				SourceParentID: "library", TargetDirectoryID: "show", ActionType: "rename",
+				MediaType: "auto", RenameMarker: "tmdb", UseTMDB: tc.useTMDB, Recursive: true,
+			}, planner.Settings{"mo_tmdb_api_key": "test-key"}, "quick-tv", tmdb, nil, nil, nil)
+			plan, err := p.Build()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, a := range plan.Actions {
+				if a.SourceID != "show" || a.Metadata["kind_label"] != "dir_rename" {
+					continue
+				}
+				if a.TargetName != "剥茧 (2025) {tmdb-123456}" || a.SourceParentID != "library" || a.TargetParentID != "library" {
+					t.Fatalf("作品目录改名动作不正确: %+v", a)
+				}
+				if fs.refreshes["other"] != 0 {
+					t.Fatal("一次性整理不应扫描同级作品")
+				}
+				return
+			}
+			t.Fatalf("计划缺少所选作品目录改名: %+v", plan.Actions)
+		})
+	}
+}
+
+func TestQuickOrganizeRecognizesShowWithNumberedEpisodes(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, parent, action, target string
+	}{
+		{name: "上级目录任务", source: "inbox", action: "rename"},
+		{name: "右键整理上级目录", source: "inbox", parent: "root", action: "rename"},
+		{name: "右键原地整理作品", source: "show", parent: "inbox", action: "rename"},
+		{name: "右键移动整理作品", source: "show", parent: "inbox", action: "move", target: "library"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := &stalePlanFS{
+				mockFS: mockFS{dirs: map[string][]domain.FileItem{
+					"root":  {{ID: "inbox", Name: "转存待整理", IsDir: true}},
+					"inbox": {{ID: "show", Name: "后会友期", IsDir: true}, {ID: "sibling", Name: "其他作品", IsDir: true}},
+					"show":  {{ID: "ep1", Name: "第01期.mkv"}, {ID: "ep2", Name: "第02期.mkv"}, {ID: "ep3", Name: "第03期.mkv"}},
+				}},
+				cached:    map[string][]domain.FileItem{},
+				refreshes: map[string]int{},
+			}
+			tmdb := &mockTMDB{searchFn: func(query string, _ *int) []map[string]any {
+				if query != "后会友期" {
+					return nil
+				}
+				return []map[string]any{{"id": 123456, "name": "后会友期", "first_air_date": "2025-01-01"}}
+			}}
+			cfg := map[string]any{
+				"target_directory": "/" + tc.source, "target_directory_id": tc.source,
+				"target_root": "/library", "target_root_id": tc.target,
+				"action_type": tc.action, "media_type": "auto", "rename_marker": "off", "use_tmdb": true, "recursive": true,
+			}
+			if tc.parent != "" {
+				data, err := json.Marshal(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				svc := mediaorganize.NewService(mediaorganize.ServiceOptions{})
+				task, err := svc.CreateQuickTask(&domain.MediaOrganizeTask{TaskName: tc.name, AccountID: 1, Config: data}, &tc.parent, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg = nil
+				if err := json.Unmarshal(task.Config, &cfg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p := planner.New(t.Context(), fs, 1, planner.TaskConfigFromMap(cfg),
+				planner.Settings{"mo_tmdb_api_key": "test-key", "mo_tmdb_request_interval_ms": 1}, "quick-tv", tmdb, nil, nil, nil)
+			plan, err := p.Build()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.source == "show" && fs.refreshes["sibling"] != 0 {
+				t.Fatalf("右键整理作品时不应扫描同级作品：%v", fs.refreshes)
+			}
+			for episode := 1; episode <= 3; episode++ {
+				id := fmt.Sprintf("ep%d", episode)
+				want := fmt.Sprintf("后会友期 (2025) S01E%02d.mkv", episode)
+				found := false
+				for _, a := range plan.Actions {
+					if a.SourceID != id {
+						continue
+					}
+					if a.TargetName != want || a.Metadata["media_kind"] != "tv" || a.Metadata["tmdb_id"] != "123456" {
+						t.Fatalf("分集整理动作不正确：%+v", a)
+					}
+					found = true
+				}
+				if !found {
+					t.Fatalf("计划缺少 %s：分组=%+v，跳过=%+v", id, plan.Diagnostics["groups"], plan.Skipped)
+				}
+			}
+		})
+	}
+}
+
+type mixedTaggedShowLookup struct{ mockTMDB }
+
+func (*mixedTaggedShowLookup) Lookup(_ context.Context, id, mediaType string) (json.RawMessage, error) {
+	if mediaType == "tv" {
+		return json.RawMessage(fmt.Sprintf(`{"id":%s,"name":"测试剧","first_air_date":"2026-01-01"}`, id)), nil
+	}
+	if id == "101" {
+		return nil, tmdb.ErrNotFound
+	}
+	return nil, context.DeadlineExceeded
+}
+
+func TestConflictingEpisodesStayTogetherWhenOneTypeLookupTimesOut(t *testing.T) {
+	fs := &mockFS{dirs: map[string][]domain.FileItem{
+		"root":   {{ID: "show", Name: "测试剧 (2026)", IsDir: true}},
+		"show":   {{ID: "ep1", Name: "S01E01 {tmdb-101}.mkv"}, {ID: "ep2", Name: "S01E02 {tmdb-202}.mkv"}},
+		"target": {},
+	}}
+	p := planner.New(t.Context(), fs, 1, planner.TaskConfig{
+		TargetDirectoryID: "root", TargetRootID: "target", ActionType: "move", MediaType: "auto", UseTMDB: true, Recursive: true,
+	}, planner.Settings{"mo_tmdb_api_key": "test-key", "mo_tmdb_request_interval_ms": 1}, "mixed-lookup", &mixedTaggedShowLookup{}, nil, nil, nil)
+	plan, err := p.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, _ := plan.Diagnostics["needs_match"].([]map[string]any)
+	if len(plan.Actions) != 0 || len(plan.Skipped) != 2 || len(pending) != 1 {
+		t.Fatalf("冲突剧集应整组保留原位，actions=%v skipped=%v pending=%v", plan.Actions, plan.Skipped, pending)
+	}
+	ids, _ := pending[0]["source_ids"].([]string)
+	if len(ids) != 2 || !strings.Contains(fmt.Sprint(pending[0]["reason"]), "编号不一致") {
+		t.Fatalf("手动匹配必须同时包含两集并提示编号冲突: %+v", pending)
 	}
 }

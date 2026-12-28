@@ -1,64 +1,97 @@
 <script setup lang="ts">
-/**
- * 仪表带中列的紧凑行：左侧标签、右侧等宽数值，行尾可挂一个行内操作（用同名插槽传入）。
- * 用于「缓存任务 / 目录整理」等只需要 2 行信息的页面，避免再占一行放按钮。
- */
-withDefaults(
-  defineProps<{
-    rows: Array<{ key: string; label: string; value: string | number }>;
-  }>(),
-  { rows: () => [] },
-);
+defineProps<{
+  rows: Array<{
+    key: string;
+    label: string;
+    value: string | number;
+    suffix?: string;
+    tone?: "warn";
+    title?: string;
+  }>;
+}>();
 </script>
 
 <template>
-  <div class="band-mid">
-    <div v-for="row in rows" :key="row.key" class="band-mid__row">
-      <span class="band-mid__k">{{ row.label }}</span>
-      <b class="band-mid__v">{{ row.value }}</b>
-      <span v-if="$slots[row.key]" class="band-mid__act">
-        <slot :name="row.key" />
-      </span>
+  <div class="band-metrics">
+    <div v-for="row in rows" :key="row.key" class="band-metrics__item" :title="row.title">
+      <span>{{ row.label }}</span>
+      <b class="band-metrics__value" :class="{ 'band-metrics__warn': row.tone === 'warn' }">
+        {{ row.value }}
+        <small v-if="row.suffix">{{ row.suffix }}</small>
+      </b>
     </div>
   </div>
 </template>
 
 <style scoped>
-.band-mid {
+.band-metrics {
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  gap: 10px;
-  height: 100%;
+  gap: 3px;
   min-width: 0;
 }
 
-.band-mid__row {
+.band-metrics__item {
+  min-width: 0;
+}
+
+.band-metrics__item:first-child {
+  display: block;
+}
+
+.band-metrics__item:not(:first-child) {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
+  align-items: baseline;
+  gap: 4px;
 }
 
-.band-mid__k {
-  font-size: 13px;
+.band-metrics__value {
+  min-width: 0;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.band-metrics__item:first-child .band-metrics__value {
+  display: block;
+  margin-top: 2px;
+  font: 500 23px/1.15 var(--band-serif);
+  letter-spacing: -0.04em;
+  text-align: left;
+}
+
+.band-metrics__item:not(:first-child) .band-metrics__value {
+  display: inline;
+  margin-left: 0;
+  color: var(--text-regular);
+  font: 650 10.5px/1.4 var(--font-sans);
+  letter-spacing: 0;
+  text-align: left;
+}
+
+.band-metrics__value small {
+  display: inline-block;
   color: var(--text-muted);
+  font-size: 0.7em;
+  letter-spacing: 0;
   white-space: nowrap;
 }
 
-.band-mid__v {
-  margin-left: auto;
-  font-size: 15px;
-  font-weight: 650;
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
+.band-metrics__item > span {
+  display: block;
+  color: var(--text-muted);
+  font: 500 11px/1.3 var(--font-sans);
 }
 
-.band-mid__act {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
+.band-metrics__item:not(:first-child) > span {
+  font-size: 10.5px;
+}
+
+.band-metrics__warn { color: var(--band-warn); }
+
+@media (max-width: 768px) {
+  .band-metrics__item:first-child > span { font-size: 10px; }
+  .band-metrics__item:first-child .band-metrics__value { font-size: 18px; }
+  .band-metrics__item:not(:first-child) > span { font-size: 10px; }
 }
 </style>

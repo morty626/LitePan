@@ -77,12 +77,12 @@
 
 ## ▎ 快速开始
 
-**Docker Compose 部署** · 镜像标签：`Beta`或指定`v0.5.8-Beta`
+**Docker Compose 部署** · 本例固定使用 `latest` 镜像
 
 ```yaml
 services:
   litepan:
-    image: ponphil/litepan:beta
+    image: ponphil/litepan:latest
     container_name: litepan
     restart: unless-stopped
     ports:
@@ -113,9 +113,30 @@ services:
 打开 `http://你的IP:5211`，默认管理员密码均为admin。  
 需要 FUSE 时请确保宿主机具备 `/dev/fuse` 权限。
 
-> [!WARNING]
-> **不要用 `ponphil/litepan:latest` 部署本仓库对应的 Go 版。**  
-> `latest` 仍是 Python 旧版镜像。若你需要旧版程序与 Compose 脚本，请前往归档仓库：[LitePan-old](https://github.com/Ponphil/LitePan-old)。
+> [!NOTE]
+> 若你需要旧版 Python 程序与 Compose 脚本，请前往归档仓库：[LitePan-old](https://github.com/Ponphil/LitePan-old)。
+
+## ▎ 从源码构建
+
+可按 Go 1.27.4 与 Node.js 24 环境构建（与 Dockerfile 一致）。前端源码位于 `web/`，构建输出 `internal/api/web/` 不入库，编译 Go 前必须先构建前端：
+
+```bash
+make web
+make build          # 需要 FUSE；不使用 FUSE 时用 make build-nofuse
+```
+
+`make web` 首次会自动执行 `npm ci` 并生成 `internal/api/web/`；`make build`、`make test`、`make lint` 都已依赖这一步。依赖变更后可显式运行 `make web-install`。如果直接执行 `go build` 或 `go test`，请先运行 `make web`。
+
+也可以手动构建：
+
+```bash
+cd web
+npm run build
+cd ..
+go run ./cmd/litepan
+```
+
+首次或依赖变更时先在 `web/` 执行 `npm ci`。
 
 ## ▎ 支持
 
@@ -141,7 +162,7 @@ services:
 
 交流请到 <a href="https://space.bilibili.com/1501989416">B 站主页</a>。  
 暂不接受公开 PR；有维护意愿请私信。
-外部贡献致谢见 [ACKNOWLEDGEMENTS.md](./ACKNOWLEDGEMENTS.md)。
+外部贡献与设计参考见 [ACKNOWLEDGEMENTS.md](./ACKNOWLEDGEMENTS.md)。
 
 ---
 
@@ -151,7 +172,7 @@ services:
 第三方依赖见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。请遵守各网盘服务条款与当地法规。
 
 [docker-pulls-shield]: https://img.shields.io/docker/pulls/ponphil/litepan?logo=docker&logoColor=white&style=flat-square
-[version-shield]: https://img.shields.io/badge/Version-v0.5.8--Beta-6C63FF?style=flat-square
+[version-shield]: https://img.shields.io/badge/Version-v1.1.0-6C63FF?style=flat-square
 [license-shield]: https://img.shields.io/badge/License-PolyForm%20NC-red?style=flat-square
 [docker-url]: https://hub.docker.com/r/ponphil/litepan
 [license-url]: ./LICENSE

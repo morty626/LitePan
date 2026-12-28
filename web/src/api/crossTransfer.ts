@@ -17,15 +17,11 @@ export interface CrossTransferRoute {
   bidirectional: boolean;
 }
 
-export interface CrossTransferScanFile {
-  source_file_id: string;
-  rel_path: string;
-  rel_dir: string;
-  name: string;
-  size: number;
-  hash: string;
-  eligible: boolean;
+export interface CrossTransferRouteDirection {
+  source_driver: string;
+  target_driver: string;
 }
+
 
 export interface CrossTransferScanSource {
   parent_id: string;
@@ -43,6 +39,14 @@ export interface CrossTransferScanRequest {
 
 export function listCrossTransferRoutes() {
   return http.get<CrossTransferRoute[]>("/cross-transfer/routes");
+}
+
+export function getCrossTransferLastRoute() {
+  return http.get<CrossTransferRouteDirection | null>("/cross-transfer/last-route");
+}
+
+export function saveCrossTransferLastRoute(direction: CrossTransferRouteDirection) {
+  return http.put<void>("/cross-transfer/last-route", direction);
 }
 
 export function scanCrossTransferSourceStream(

@@ -25,8 +25,9 @@ type metadataFileService interface {
 }
 
 type metadataDirectory struct {
-	parentID string
-	relDirs  []string
+	ambiguous bool
+	parentID  string
+	relDirs   []string
 }
 
 type localMetadataItem struct {
@@ -60,6 +61,7 @@ type metadataSyncRequest struct {
 	Playback     metadataResolver
 	Failures     *FailureCollector
 	OnProgress   ScanProgressReporter
+	recordChange scanChangeRecorder
 }
 
 type metadataSyncResult struct {
@@ -95,9 +97,12 @@ func recordMetadataDirectory(dirs map[string]metadataDirectory, parentID string,
 		return
 	}
 	key := dirKey(relDirs)
+	// 不同远端路径（如“电影”和“电影 ”）可能落到同一本地目录，不能猜测回传位置。
+	prev, exists := dirs[key]
 	dirs[key] = metadataDirectory{
-		parentID: strings.TrimSpace(parentID),
-		relDirs:  append([]string{}, relDirs...),
+		ambiguous: prev.ambiguous || (exists && prev.parentID != parentID),
+		parentID:  parentID,
+		relDirs:   append([]string{}, relDirs...),
 	}
 }
 
@@ -160,9 +165,10 @@ func syncMetadata(ctx context.Context, req metadataSyncRequest) (metadataSyncRes
 
 	if len(plan.downloads) > 0 && req.Playback != nil {
 		syncer := &metadataSyncer{
-			playback:   req.Playback,
-			failures:   req.Failures,
-			onProgress: req.OnProgress,
+			playback:     req.Playback,
+			failures:     req.Failures,
+			onProgress:   req.OnProgress,
+			recordChange: req.recordChange,
 		}
 		result.Downloaded, err = syncer.syncFiles(ctx, req.AccountID, req.Root, plan.downloads)
 		if err != nil {
@@ -175,11 +181,11 @@ func syncMetadata(ctx context.Context, req metadataSyncRequest) (metadataSyncRes
 		if len(pendingMetadataItems(req.Root, plan.downloads, nil)) > 0 {
 			return result, nil
 		}
-		result.Deleted, err = deleteLocalMetadata(ctx, req.Root, plan.deletes, req.Failures, req.OnProgress)
+		result.Deleted, err = deleteLocalMetadata(ctx, req.Root, plan.deletes, req.Failures, req.OnProgress, req.recordChange, "云端优先，网盘未找到对应元数据")
 	case MetadataSyncBidirectional:
-		result.Uploaded, err = uploadLocalMetadata(ctx, req.AccountID, plan.uploads, req.Files, req.Failures, req.OnProgress)
+		result.Uploaded, err = uploadLocalMetadata(ctx, req.AccountID, plan.uploads, req.Files, req.Failures, req.OnProgress, req.recordChange)
 		if err == nil {
-			result.Deleted, err = deleteLocalMetadata(ctx, req.Root, plan.staleSubdirSidecars, req.Failures, req.OnProgress)
+			result.Deleted, err = deleteLocalMetadata(ctx, req.Root, plan.staleSubdirSidecars, req.Failures, req.OnProgress, req.recordChange, "清理失去对应 STRM 的子目录附件")
 			if err == nil && result.Deleted < int64(len(plan.staleSubdirSidecars)) {
 				// 保留旧 STRM，重试时仍可确认附件归属。
 				err = fmt.Errorf("部分过期子目录元数据未能清理，已保留关联 STRM")
@@ -267,6 +273,10 @@ func buildMetadataSyncPlan(ctx context.Context, req metadataSyncRequest) (metada
 			case MetadataSyncCloudPrimary:
 				plan.deletes = append(plan.deletes, item)
 			case MetadataSyncBidirectional:
+				if dir.ambiguous {
+					recordMetadataFailure(req.Failures, relPath, "多个远端目录对应同一本地目录，已跳过元数据回传")
+					continue
+				}
 				if !metadataBelongsToStaleSTRM(item.fileName, owners) {
 					plan.uploads = append(plan.uploads, item)
 				} else if metadataSubdir {
@@ -348,6 +358,8 @@ func deleteLocalMetadata(
 	items []localMetadataItem,
 	failures *FailureCollector,
 	progress ScanProgressReporter,
+	record scanChangeRecorder,
+	reason string,
 ) (int64, error) {
 	if len(items) == 0 {
 		return 0, nil
@@ -370,10 +382,13 @@ func deleteLocalMetadata(
 			recordMetadataFailure(failures, item.relPath, "检查本地元数据："+err.Error())
 		} else if !info.Mode().IsRegular() || info.Size() != item.size || !info.ModTime().Equal(item.modTime) {
 			recordMetadataFailure(failures, item.relPath, "本地文件在同步期间发生变化，已跳过清理")
-		} else if err := root.Remove(item.relPath); err != nil && !os.IsNotExist(err) {
-			recordMetadataFailure(failures, item.relPath, "清理本地元数据："+err.Error())
-		} else {
+		} else if err := root.Remove(item.relPath); err == nil {
+			record.add(domain.StrmRunRemoved, "metadata", item.relPath, reason)
 			deleted++
+		} else if os.IsNotExist(err) {
+			deleted++
+		} else {
+			recordMetadataFailure(failures, item.relPath, "清理本地元数据："+err.Error())
 		}
 		reportMetadataActionProgress(progress, ScanPhaseMetadataCleanup, i+1, len(items), metadataProgressLabel(item.relPath))
 	}
@@ -387,6 +402,7 @@ func uploadLocalMetadata(
 	files metadataFileService,
 	failures *FailureCollector,
 	progress ScanProgressReporter,
+	record scanChangeRecorder,
 ) (int64, error) {
 	if len(items) == 0 {
 		return 0, nil
@@ -455,6 +471,7 @@ func uploadLocalMetadata(
 			if uploadErr != nil {
 				recordMetadataFailure(failures, item.relPath, "上传元数据："+uploadErr.Error())
 			} else if got != nil && !got.Skipped {
+				record.add(domain.StrmRunUploaded, "metadata", item.relPath, "从本地上传到网盘")
 				uploaded++
 				existing[strings.ToLower(item.fileName)] = struct{}{}
 			}

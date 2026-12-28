@@ -10,7 +10,9 @@ import (
 )
 
 type automationValidateDTO struct {
-	Actions []automation.RuleAction `json:"actions"`
+	Actions       []automation.RuleAction `json:"actions"`
+	TriggerType   string                  `json:"trigger_type"`
+	TriggerConfig map[string]any          `json:"trigger_config"`
 }
 
 func (h *Handler) listAutomationRules(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +125,7 @@ func (h *Handler) validateAutomationRule(w http.ResponseWriter, r *http.Request)
 		writeErr(w, err)
 		return
 	}
-	data, err := h.automation.ValidateRule(r.Context(), in.Actions)
+	data, err := h.automation.ValidateRuleForTrigger(r.Context(), in.TriggerType, in.TriggerConfig, in.Actions)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -196,7 +198,7 @@ func (h *Handler) automationWebhook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	data, err := h.automation.TriggerWebhook(r.Context(), automationAuthHeader(r), event)
+	data, err := h.automation.TriggerWebhook(r.Context(), apiKeyAuthHeader(r), event)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -226,15 +228,4 @@ func decodeWebhookEvent(r *http.Request) (automation.WebhookEvent, error) {
 		}
 	}
 	return event, nil
-}
-
-func automationAuthHeader(r *http.Request) string {
-	auth := r.Header.Get("Authorization")
-	if auth != "" {
-		return auth
-	}
-	if key := r.Header.Get("X-API-Key"); key != "" {
-		return "Bearer " + key
-	}
-	return ""
 }

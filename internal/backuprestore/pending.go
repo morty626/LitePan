@@ -1,7 +1,9 @@
 package backuprestore
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +14,9 @@ import (
 	"strings"
 	"time"
 
+	"litepan/internal/aiorganize"
+	"litepan/internal/cache"
+	"litepan/internal/settings"
 	"litepan/internal/store"
 )
 
@@ -49,9 +54,12 @@ func ApplyPending(ctx context.Context, opts ApplyOptions) (Status, error) {
 		return Status{}, fmt.Errorf("pending restore manifest is invalid")
 	}
 	stageDir := filepath.Join(restoreDir, "staging", plan.StageDir)
-	stageDBPath := filepath.Join(stageDir, "database", "litepan.db")
-	if err := validateStagedDatabase(ctx, stageDBPath); err != nil {
-		return Status{}, fmt.Errorf("validate staged restore: %w", err)
+	if plan.Scope == ScopeFull {
+		if err := prepareRestoreDatabase(ctx, filepath.Join(stageDir, "database", "litepan.db"), nil, nil); err != nil {
+			return Status{}, fmt.Errorf("validate staged restore: %w", err)
+		}
+	} else if plan.ReplaceSecret || plan.ReplaceFavs {
+		return Status{}, fmt.Errorf("settings restore cannot replace secret or favorites")
 	}
 	if plan.ReplaceSecret {
 		secret, err := os.ReadFile(filepath.Join(stageDir, "data", "secret.key"))
@@ -77,10 +85,7 @@ func ApplyPending(ctx context.Context, opts ApplyOptions) (Status, error) {
 		return Status{}, fmt.Errorf("write rollback manifest: %w", err)
 	}
 
-	applyErr := applyStagedFiles(opts.DataDir, opts.DBPath, stageDir, plan)
-	if applyErr == nil {
-		applyErr = validateStagedDatabase(ctx, opts.DBPath)
-	}
+	applyErr := applyStagedRestore(ctx, opts.DataDir, opts.DBPath, stageDir, plan)
 	if applyErr != nil {
 		log.Error("备份恢复失败，开始自动回滚", "backup_id", plan.SourceID, "err", applyErr)
 		if rollbackErr := restoreRollback(ctx, opts.DataDir, opts.DBPath, rollbackDir, rollback); rollbackErr != nil {
@@ -110,6 +115,11 @@ func ApplyPending(ctx context.Context, opts ApplyOptions) (Status, error) {
 		Scope:        plan.Scope,
 		RestoreAdmin: plan.RestoreAdmin,
 		UpdatedAt:    nowText(),
+	}
+	if plan.Scope == ScopeFull {
+		if err := cache.MarkSnapshotDiscard(opts.DataDir); err != nil {
+			return Status{}, fmt.Errorf("mark cache snapshot discard: %w", err)
+		}
 	}
 	if err := finishPendingRestore(pendingPath, resultPath, stageDir, result); err != nil {
 		return Status{}, err
@@ -166,7 +176,51 @@ func copyOptionalFile(source, destination string, mode os.FileMode) (bool, error
 	return true, nil
 }
 
-func applyStagedFiles(dataDir, dbPath, stageDir string, plan pendingPlan) error {
+// 仅设置恢复晚于数据库迁移，旧包里的 AI 散键不会经过 0027。
+func migrateLegacyAI(values map[string]string) error {
+	key := strings.TrimSpace(values["ai_organize_api_key"])
+	baseURL := strings.TrimSpace(values["ai_organize_base_url"])
+	model := strings.TrimSpace(values["ai_organize_model"])
+	delete(values, "ai_organize_api_key")
+	delete(values, "ai_organize_base_url")
+	delete(values, "ai_organize_model")
+
+	var existing []json.RawMessage
+	if key == "" || (json.Unmarshal([]byte(values[settings.KeyAIOrganizeInstances]), &existing) == nil && len(existing) > 0) {
+		return nil
+	}
+	raw, err := json.Marshal([]aiorganize.Instance{{
+		ID: randomHex(16), Name: "默认", Default: true, APIKey: key,
+		BaseURL: cmp.Or(baseURL, "https://api.deepseek.com"),
+		Model:   cmp.Or(model, "deepseek-chat"),
+	}})
+	if err != nil {
+		return err
+	}
+	values[settings.KeyAIOrganizeInstances] = string(raw)
+	return nil
+}
+
+func applyStagedRestore(ctx context.Context, dataDir, dbPath, stageDir string, plan pendingPlan) error {
+	if plan.Scope == ScopeSettings {
+		// 旧计划也保留了 configs.json。始终忽略准备时的整库快照，保留等待重启期间的写入。
+		payload, err := readSettingsPayload(filepath.Join(stageDir, "settings", "configs.json"))
+		if err != nil {
+			return err
+		}
+		values := filterSettingsConfigs(payload.Configs)
+		if err := migrateLegacyAI(values); err != nil {
+			return err
+		}
+		if plan.RestoreAdmin {
+			values["admin_session_generation"] = randomHex(16)
+		} else {
+			for _, key := range adminCredentialKeys {
+				delete(values, key)
+			}
+		}
+		return prepareRestoreDatabase(ctx, dbPath, values, adminTwoFactorKeys)
+	}
 	if err := atomicReplaceFile(filepath.Join(stageDir, "database", "litepan.db"), dbPath, 0o600); err != nil {
 		return fmt.Errorf("replace database: %w", err)
 	}
@@ -181,7 +235,7 @@ func applyStagedFiles(dataDir, dbPath, stageDir string, plan pendingPlan) error 
 			return fmt.Errorf("replace favorites: %w", err)
 		}
 	}
-	return nil
+	return prepareRestoreDatabase(ctx, dbPath, nil, adminTwoFactorKeys)
 }
 
 func restoreRollback(ctx context.Context, dataDir, dbPath, rollbackDir string, manifest rollbackManifest) error {
@@ -200,7 +254,7 @@ func restoreRollback(ctx context.Context, dataDir, dbPath, rollbackDir string, m
 		return err
 	}
 	if manifest.DatabaseExisted {
-		return validateStagedDatabase(ctx, dbPath)
+		return prepareRestoreDatabase(ctx, dbPath, nil, nil)
 	}
 	return nil
 }
@@ -215,7 +269,7 @@ func restoreOptionalFile(source, destination string, existed bool, mode os.FileM
 	return nil
 }
 
-func validateStagedDatabase(ctx context.Context, path string) error {
+func prepareRestoreDatabase(ctx context.Context, path string, settings map[string]string, remove []string) error {
 	db, err := store.Open(ctx, store.Options{Path: path})
 	if err != nil {
 		return err
@@ -223,6 +277,12 @@ func validateStagedDatabase(ctx context.Context, path string) error {
 	if err := db.Migrate(ctx); err != nil {
 		_ = db.Close()
 		return err
+	}
+	if len(settings) > 0 || len(remove) > 0 {
+		if err := db.ReplaceConfigs(ctx, remove, settings); err != nil {
+			_ = db.Close()
+			return err
+		}
 	}
 	if err := db.IntegrityCheck(ctx); err != nil {
 		_ = db.Close()

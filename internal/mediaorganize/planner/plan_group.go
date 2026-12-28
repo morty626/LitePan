@@ -63,6 +63,7 @@ func (p *Planner) planGroupWithMatch(
 			return err
 		}
 	}
+	p.planTVRootMetaFollower(key, group)
 	return nil
 }
 
@@ -75,14 +76,39 @@ func (p *Planner) resolveGroupMatch(
 	sourceID string,
 	rebound bool,
 ) (tmdbMatchResult, bool, error) {
-	if !rebound && p.isAlreadyOrganizedRenameGroup(key, items, sourceID) {
+	needsSelectedID := key.dirID == p.parentID && p.cfg.SourceParentID != "" &&
+		rules.FindTMDBIDInName(key.dirName) == "" && (knownMatch != nil || sourceID != "")
+	if !needsSelectedID && !rebound && p.isAlreadyOrganizedRenameGroup(key, items, sourceID) {
 		for _, entry := range items {
 			p.skip(entry.item, "已整理")
 		}
 		return tmdbMatchResult{}, false, nil
 	}
+	if knownMatch == nil {
+		for _, item := range items {
+			if item.tmdbTypeIssue == "" {
+				continue
+			}
+			p.recordNeedsMatch(key, items, item.tmdbTypeIssue, nil)
+			for _, entry := range items {
+				p.skip(entry.item, item.tmdbTypeIssue)
+			}
+			return tmdbMatchResult{}, false, nil
+		}
+	}
 
-	if strings.TrimSpace(key.title) == "" {
+	var tmdbInfo tmdbMatchResult
+	canMatch := knownMatch == nil && p.useTMDB && p.tmdbAvailable
+	if knownMatch != nil {
+		tmdbInfo = *knownMatch
+	} else if canMatch && sourceID != "" {
+		var err error
+		tmdbInfo, err = p.matchTaggedTMDB(sourceID, key.mediaKind)
+		if err != nil {
+			return tmdbMatchResult{}, false, err
+		}
+	}
+	if strings.TrimSpace(key.title) == "" && tmdbInfo.title == "" {
 		if allowRecognition && p.deferForRecognition(key, items, alignDefaults, "无法识别标题，请手动匹配", "无法识别", nil) {
 			return tmdbMatchResult{}, false, nil
 		}
@@ -92,7 +118,7 @@ func (p *Planner) resolveGroupMatch(
 		}
 		return tmdbMatchResult{}, false, nil
 	}
-	if allowRecognition && p.isLowConfidenceGroup(key, items, sourceID) {
+	if allowRecognition && tmdbInfo.title == "" && p.isLowConfidenceGroup(key, items, sourceID) {
 		if p.deferForRecognition(key, items, alignDefaults, "识别置信度过低，请手动匹配", "识别置信度过低", nil) {
 			return tmdbMatchResult{}, false, nil
 		}
@@ -103,17 +129,14 @@ func (p *Planner) resolveGroupMatch(
 		return tmdbMatchResult{}, false, nil
 	}
 
-	var tmdbInfo tmdbMatchResult
-	if knownMatch != nil {
-		tmdbInfo = *knownMatch
-	} else if p.useTMDB && p.tmdbAvailable {
+	if canMatch && sourceID == "" {
 		var err error
 		tmdbInfo, err = p.matchTMDBForGroup(key, items)
 		if err != nil {
 			return tmdbMatchResult{}, false, err
 		}
 	}
-	if allowRecognition && p.useTMDB && p.tmdbAvailable && tmdbInfo.tmdbID == "" && !(tmdbInfo.ambiguous && tmdbInfo.year != nil) {
+	if allowRecognition && canMatch && sourceID == "" && tmdbInfo.tmdbID == "" && !(tmdbInfo.ambiguous && tmdbInfo.year != nil) {
 		matchReason := "TMDB 未匹配到影片，可手动选择"
 		skipReason := "未匹配 TMDB"
 		if tmdbInfo.ambiguous {
@@ -262,6 +285,10 @@ func (p *Planner) planGroupDirectory(
 		}
 	}
 
+	if key.dirID == p.parentID && p.cfg.SourceParentID != "" {
+		parentOfDir = p.cfg.SourceParentID
+	}
+
 	promotedMoveTarget := ""
 	if key.mediaKind == "movie" && len(items) > 0 {
 		sampleAncestors := items[0].ancestors
@@ -404,7 +431,6 @@ func (p *Planner) planGroupFile(
 	}
 	newFilename := composeFilename(newBase, mediaInfoTag, ext)
 	newFilename = rules.FitFilenameBytes(newFilename, p.tmdbLang)
-	newMetaBase := stripExt(newFilename, ext)
 
 	isRename := p.actionType == "rename"
 	targetParent, deps := p.resolveGroupFileTarget(key, entry, group, currentSeason, seasonDirCache)
@@ -442,7 +468,7 @@ func (p *Planner) planGroupFile(
 		deps = append(deps, action.ID)
 		seasonDirRename.DependsOn = deps
 	}
-	p.planMetaFollowers(entry, newMetaBase, action.ID)
+	p.planMetaFollowers(entry, action.ID)
 	return nil
 }
 
@@ -530,7 +556,7 @@ func (p *Planner) resolveGroupFileTarget(
 func (p *Planner) recordNeedsMatch(key groupKey, items []batchEntry, reason string, extra map[string]any) {
 	sourceIDs := make([]string, 0, len(items))
 	for _, item := range items {
-		if sourceID := strings.TrimSpace(item.item.ID); sourceID != "" {
+		if sourceID := item.item.ID; sourceID != "" {
 			sourceIDs = append(sourceIDs, sourceID)
 		}
 	}
@@ -631,7 +657,7 @@ func (p *Planner) renameEntryNeedsPlacement(key groupKey, entry batchEntry) bool
 
 // renameNeedsWorkFolder 为根目录、通用媒体目录和合集中的散落文件建立作品目录。
 func (p *Planner) renameNeedsWorkFolder(entry batchEntry) bool {
-	if entry.sourceDirID == p.parentID {
+	if entry.sourceDirID == p.parentID && (p.cfg.SourceParentID == "" || entry.sourceDirName == "") {
 		return true
 	}
 	name := entry.sourceDirName
@@ -669,17 +695,6 @@ func composeFilename(base, mediaTag, ext string) string {
 		return base + "." + ext
 	}
 	return base
-}
-
-func stripExt(filename, ext string) string {
-	if ext == "" {
-		return filename
-	}
-	suffix := "." + ext
-	if strings.HasSuffix(strings.ToLower(filename), strings.ToLower(suffix)) {
-		return filename[:len(filename)-len(suffix)]
-	}
-	return filename
 }
 
 func mergeMeta(base map[string]any, extra map[string]any) map[string]any {
@@ -724,7 +739,7 @@ func (p *Planner) buildReason(key groupKey, tmdbID, displayTitle string, season,
 	return strings.Join(bits, " | ")
 }
 
-func (p *Planner) planMetaFollowers(entry batchEntry, newBase, dependActionID string) {
+func (p *Planner) planMetaFollowers(entry batchEntry, dependActionID string) {
 	if len(p.metaExts) == 0 {
 		return
 	}
@@ -740,8 +755,31 @@ func (p *Planner) planMetaFollowers(entry batchEntry, newBase, dependActionID st
 		"old_base":      stem,
 		"match_bases":   rules.BuildMetaMatchBases(stem, entry.fileParsed),
 		"episode_token": rules.ExtractEpisodeToken(entry.item.Name, entry.fileParsed),
-		"new_base":      newBase,
 		"depend_on":     dependActionID,
+		"meta_exts":     metaExts,
+		"action_type":   p.actionType,
+	})
+	p.diagnostics["meta_followers"] = followers
+}
+
+func (p *Planner) planTVRootMetaFollower(key groupKey, group plannedGroup) {
+	if p.actionType != "move" || !group.isTV || key.dirID == "" || group.targetWorkRef == "" || len(p.metaExts) == 0 {
+		return
+	}
+	targetActionID, ok := strings.CutPrefix(group.targetWorkRef, "ref:")
+	if !ok || targetActionID == "" {
+		return
+	}
+	metaExts := make([]string, 0, len(p.metaExts))
+	for ext := range p.metaExts {
+		metaExts = append(metaExts, ext)
+	}
+	followers, _ := p.diagnostics["meta_followers"].([]map[string]any)
+	followers = append(followers, map[string]any{
+		"scope":         "tv_root",
+		"group_uid":     group.uid,
+		"source_dir_id": key.dirID,
+		"depend_on":     targetActionID,
 		"meta_exts":     metaExts,
 		"action_type":   p.actionType,
 	})
@@ -778,4 +816,20 @@ func groupTMDBID(key groupKey, items []batchEntry) (string, bool) {
 		}
 	}
 	return id, false
+}
+
+func taggedTMDBName(entry batchEntry) (id, name string, fromFile bool) {
+	if id := rules.FindTMDBIDInName(entry.item.Name); id != "" {
+		return id, entry.item.Name, true
+	}
+	for i := len(entry.ancestors) - 1; i >= 0; i-- {
+		dir := entry.ancestors[i]
+		if id := rules.FindTMDBIDInName(dir.Name); id != "" {
+			return id, dir.Name, false
+		}
+		if dir.ID == entry.standaloneMovieDirID {
+			break
+		}
+	}
+	return "", "", false
 }

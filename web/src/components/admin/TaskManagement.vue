@@ -9,6 +9,7 @@ import {
   onUnmounted,
   reactive,
   ref,
+  useId,
   watch,
   watchEffect,
 } from "vue";
@@ -37,31 +38,39 @@ import {
   type StrmTask,
   type StrmTaskInput,
 } from "@/api/strm";
-import FormField from "@/components/base/FormField.vue";
 import AppButton from "@/components/base/AppButton.vue";
-import AppInput from "@/components/base/AppInput.vue";
 import AppModal from "@/components/base/AppModal.vue";
+import TaskTileDialog from "@/components/admin/TaskTileDialog.vue";
+import TaskSourceTile from "@/components/admin/TaskSourceTile.vue";
+import TaskPanelHeader from "@/components/admin/TaskPanelHeader.vue";
+import AdminList from "@/components/admin/AdminList.vue";
+import type { AdminListColumn } from "@/components/admin/adminList";
+import SettingsHelpTooltip from "@/components/admin/SettingsHelpTooltip.vue";
 import BusySpinner from "@/components/base/BusySpinner.vue";
 import AppSelect from "@/components/base/AppSelect.vue";
 import AppStateBlock from "@/components/base/AppStateBlock.vue";
 import TimeWindowField from "@/components/base/TimeWindowField.vue";
 import SettingsSegment from "@/components/admin/SettingsSegment.vue";
-import SettingsHelpTooltip from "@/components/admin/SettingsHelpTooltip.vue";
 import StrmSignalBand from "@/components/admin/StrmSignalBand.vue";
 import OrganizeSignalBand from "@/components/admin/OrganizeSignalBand.vue";
+import AutomationSignalBand from "@/components/admin/AutomationSignalBand.vue";
+import { emptyAutomationSignalStats } from "@/components/admin/automationSignal";
 // StrmSettingsPanel 保持常驻挂载：新建 STRM 任务的默认扫描间隔依赖它加载的设置。
 import StrmSettingsPanel from "@/components/admin/StrmSettingsPanel.vue";
 import AdminEmptyState from "@/components/admin/AdminEmptyState.vue";
 import AdminEnableToggle from "@/components/admin/AdminEnableToggle.vue";
 import AccountFolderField from "@/components/admin/AccountFolderField.vue";
-import AdminRunStatusCell from "@/components/admin/AdminRunStatusCell.vue";
+import AdminRunReport from "@/components/admin/AdminRunReport.vue";
+import AdminRunActivity from "@/components/admin/AdminRunActivity.vue";
 import AdminStartupBanner from "@/components/admin/AdminStartupBanner.vue";
-import AdminStatusPill from "@/components/admin/AdminStatusPill.vue";
+import AdminStateBadge from "@/components/admin/AdminStateBadge.vue";
 import type { AdminRunStatusVariant } from "@/components/admin/adminRunStatus";
 import AdminTableActionBtn from "@/components/admin/AdminTableActionBtn.vue";
 import AdminRowActions from "@/components/admin/AdminRowActions.vue";
-import SectionTabBar from "@/components/admin/SectionTabBar.vue";
+import StrmRunHistoryDialog from "@/components/admin/StrmRunHistoryDialog.vue";
+import AppTabBar from "@/components/base/AppTabBar.vue";
 import BandMenuButton from "@/components/admin/band/BandMenuButton.vue";
+import BandGuideOverlay from "@/components/admin/BandGuideOverlay.vue";
 import FolderPickerModal from "@/components/file/FolderPickerModal.vue";
   // 重面板仅在对应 Tab 或抽屉首次打开时加载。
 import type CacheRetentionPanelComponent from "@/components/admin/CacheRetentionPanel.vue";
@@ -73,12 +82,12 @@ const MediaOrganizePanel = defineAsyncComponent(() => import("@/components/admin
 const MediaOrganizeSettings = defineAsyncComponent(() => import("@/components/admin/MediaOrganizeSettings.vue"));
 import CacheSignalBand from "@/components/admin/CacheSignalBand.vue";
 import AdminSettingsDrawer from "@/components/admin/AdminSettingsDrawer.vue";
-import { useAccountPathLabel } from "@/composables/useAccountPathLabel";
 import { useAdminPageLoading } from "@/composables/useAdminLoadingBar";
-import { isStrmTaskEnabled, isStrmTaskScanning, useStrmScanPlan } from "@/composables/useStrmScanPlan";
-import { useBandVisible } from "@/composables/useBandVisible";
+import { isStrmTaskEnabled, isStrmTaskScanning } from "@/composables/useStrmScanPlan";
+import { useBandGuide, useBandVisible } from "@/composables/useBandVisible";
 import { collapseBand, expandBand } from "@/utils/bandTransition";
 import { useConditionalPolling } from "@/composables/useConditionalPolling";
+import { useAccountPathLabel } from "@/composables/useAccountPathLabel";
 import { findDustTarget, useDustRemoval } from "@/composables/useDustRemoval";
 import { liveElapsedMs, useLiveElapsedClock } from "@/composables/useLiveElapsedClock";
 import {
@@ -88,6 +97,7 @@ import {
   type ScheduleMode,
 } from "@/composables/useTimeWindowSchedule";
 import { useSectionTabRoute } from "@/composables/useSectionTabRoute";
+import { getAdminPageTabs } from "@/config/adminMenu";
 import { useSettingsPageDirty } from "@/composables/useSettingsPageDirty";
 import { readPanelSaving, type SettingsPanelExpose } from "@/composables/useSettingsForm";
 import { useStartupCountdown } from "@/composables/useStartupCountdown";
@@ -103,12 +113,7 @@ const STRM_TAB = "strm";
 const ORGANIZE_TAB = "organize";
 const AUTOMATION_TAB = "automation";
 const DEFAULT_STRM_SCAN_INTERVAL_MINUTES = 6 * 60;
-const tabs = [
-  { key: STRM_TAB, label: "STRM 任务" },
-  { key: CACHE_TAB, label: "缓存任务" },
-  { key: ORGANIZE_TAB, label: "目录整理" },
-  { key: AUTOMATION_TAB, label: "自动联动" },
-];
+const tabs = getAdminPageTabs("tasks");
 
 type DrawerKind = "strm" | "organize" | "cache";
 
@@ -125,19 +130,46 @@ const retentionPanelRef = ref<InstanceType<typeof CacheRetentionPanelComponent> 
 const cacheBandRef = ref<InstanceType<typeof CacheSignalBand> | null>(null);
 // 缓存页顶部仪表带的任务统计，由 CacheRetentionPanel 上报。
 const cacheTaskStats = ref({ total: 0, enabled: 0, error: 0 });
+const cacheStartupRemaining = ref(0);
 const cacheSettingsRef = ref<SettingsPanelExpose | null>(null);
 const strmSettingsRef = ref<SettingsPanelExpose | null>(null);
 const organizePanelRef = ref<InstanceType<typeof MediaOrganizePanelComponent> | null>(null);
-const automationPanelRef = ref<{ openCreate: () => void } | null>(null);
+const automationPanelRef = ref<{
+  openCreate: () => void;
+  openRuns: () => void;
+  canOpenBuilder: boolean;
+} | null>(null);
 const organizeSettingsRef = ref<SettingsPanelExpose | null>(null);
 
 const accountsStore = useAccountsStore();
 const { accounts } = storeToRefs(accountsStore);
 
 const tasks = ref<StrmTask[]>([]);
+const historyOpen = ref(false);
+const historyTasks = computed(() => tasks.value.flatMap((task) => {
+  if (!task.id) return [];
+  return [{
+    value: task.id,
+    label: task.name,
+    lastScan: task.last_scan,
+    scanning: isStrmTaskScanning(task),
+  }];
+}));
 const refreshing = ref(false);
 const strmListReady = ref(false);
 const strmTaskList = ref<HTMLElement | null>(null);
+
+const strmColumns: AdminListColumn[] = [
+  { key: "task", label: "任务", width: "20%", mobileWidth: "42%", truncate: true },
+  { key: "path", label: "目录", width: "24%", hideOnMobile: true },
+  { key: "last-scan", label: "最后扫描", width: "34%", minWidth: "280px", mobileWidth: "auto", mobileMinWidth: "160px" },
+  { key: "actions", label: "操作", width: "22%" },
+];
+
+function setStrmTaskList(el: HTMLElement | null) {
+  strmTaskList.value = el;
+}
+
 const { removeWithDust } = useDustRemoval();
 const { remainingDisplay: startupRemainingDisplay, applyStartupRemaining } = useStartupCountdown();
 
@@ -271,16 +303,63 @@ const emptyForm = (): TaskForm => ({
 });
 
 const form = reactive(emptyForm());
+const groupDirId = useId();
 
 const activeAccounts = computed(() => accounts.value.filter((a) => a.is_active));
 
 // 信息面板（仪表带）显示/隐藏：按页签持久化；隐藏后可从 tab 栏的 ☰ 菜单叫回来。
-const { hidden: bandHidden, hide: hideBand, show: showBand } = useBandVisible(activeTab);
+const { hidden: bandHidden, hide: hideBand, show: showBand, mobile: bandIsMobile } = useBandVisible(activeTab);
+const {
+  ready: bandGuideReady,
+  seen: bandGuideSeen,
+  saving: bandGuideSaving,
+  acknowledge: acknowledgeBandGuide,
+} = useBandGuide();
+const bandGuideOpen = ref(false);
+const bandGuideTarget = ref<HTMLElement[] | null>(null);
+let bandGuideFrame = 0;
 
 // 隐藏时把面板「收进」tab 栏右侧的 ☰ 位置；再点 ☰ 反向展开。
 function visibleBandElement(): HTMLElement | null {
   const list = Array.from(document.querySelectorAll<HTMLElement>(".signal-band"));
   return list.find((el) => el.offsetParent !== null) ?? list[0] ?? null;
+}
+
+function findBandGuideTargets(): HTMLElement[] | null {
+  if (bandHidden.value) {
+    const button = Array.from(document.querySelectorAll<HTMLElement>(".band-menu-btn"))
+      .find((element) => element.getClientRects().length);
+    return button ? [button] : null;
+  }
+  const band = visibleBandElement();
+  if (!band) return null;
+  const tools = band.querySelector<HTMLElement>(".signal-band__tools");
+  if (!tools?.getClientRects().length) return null;
+  const buttons = Array.from(tools.querySelectorAll<HTMLElement>("button"))
+    .filter((button) => button.getClientRects().length);
+  return buttons.length ? buttons : null;
+}
+
+function scheduleBandGuide() {
+  if (bandIsMobile.value || !pageActive || bandGuideOpen.value || bandGuideFrame) return;
+  if (!bandGuideReady.value || bandGuideSeen.value) return;
+  bandGuideFrame = requestAnimationFrame(() => {
+    bandGuideFrame = requestAnimationFrame(() => {
+      bandGuideFrame = 0;
+      if (bandIsMobile.value || !pageActive || bandGuideOpen.value || !bandGuideReady.value || bandGuideSeen.value) return;
+      const targets = findBandGuideTargets();
+      if (!targets) return;
+      bandGuideTarget.value = targets;
+      bandGuideOpen.value = true;
+    });
+  });
+}
+
+async function dismissBandGuide() {
+  if (await acknowledgeBandGuide()) {
+    bandGuideOpen.value = false;
+    bandGuideTarget.value = null;
+  }
 }
 
 async function handleHideBand(event?: MouseEvent) {
@@ -296,18 +375,8 @@ async function handleShowBand() {
   await expandBand(visibleBandElement());
 }
 
-const enabledCount = computed(() => tasks.value.filter((t) => isStrmTaskEnabled(t)).length);
-const errorCount = computed(() => tasks.value.filter((t) => t.status === "error").length);
-
 const strmSettingsSummary = ref<StrmSettings | null>(null);
 const strmSettingsSummaryLoading = ref(false);
-const {
-  scanningCount: strmScanningCount,
-  scanSuccessRate: strmScanSuccessRate,
-  planItems: strmPlanItems,
-  nextRunAt: strmNextRunAt,
-  nextRunTask: strmNextRunTask,
-} = useStrmScanPlan(tasks);
 
 // 目录整理页仪表带的统计与产出，由 MediaOrganizePanel 上报。
 const organizeTaskStats = ref({
@@ -320,6 +389,7 @@ const organizeTaskStats = ref({
   successRate: null as number | null,
 });
 const organizeBandRef = ref<InstanceType<typeof OrganizeSignalBand> | null>(null);
+const automationSignalStats = ref(emptyAutomationSignalStats());
 
 const drawerTitle = computed(() => {
   if (drawerKind.value === "organize") return "整理设置";
@@ -334,8 +404,8 @@ const drawerSaving = computed(() => {
 const drawerCanSave = drawerDirty;
 
 const metadataSyncOptions = [
-  { value: "false", label: "关闭" },
-  { value: "true", label: "开启" },
+  { value: "false", label: "关闭", description: "不读取或写入媒体元数据" },
+  { value: "true", label: "开启", description: "同步标题、简介等媒体元数据" },
 ];
 
 const STRM_TASKS_POLL_MS = 3000;
@@ -398,7 +468,29 @@ function clearHoveredTemporaryBranch(branch: StrmBranch) {
   }
 }
 
-const scanModeOptions = SCAN_MODES.map((m) => ({ value: m.value, label: m.label }));
+const scanModeOptions = SCAN_MODES.map((m) => ({
+  value: m.value,
+  label: m.label,
+  description:
+    m.value === "incremental_update"
+      ? "写入新增或变化项，按规则清理失效 STRM"
+      : m.value === "incremental_missing"
+        ? "补齐缺失的 STRM 文件"
+        : "重新生成全部，按规则清理失效 STRM",
+}));
+const { display: strmSourceDisplay } = useAccountPathLabel({
+  accounts: () => accounts.value,
+  accountId: () => form.account_id,
+  path: () => form.path,
+  showLeafOnly: true,
+});
+const strmRailFacts = computed(() => [
+  { label: "数据来源", value: strmSourceDisplay.value || "未选择" },
+  {
+    label: "扫描方式",
+    value: scanModeOptions.find((option) => option.value === form.scan_mode)?.label ?? "未设置",
+  },
+]);
 const retentionSelectOptions = temporaryRetentionOptions.map((o) => ({ value: String(o.value), label: o.label }));
 
 function defaultScanInterval(): number {
@@ -433,7 +525,6 @@ async function openSettingsDrawer(kind?: DrawerKind) {
   }
 }
 
-/** ☰ 菜单第二项的文案：跟着当前 tab 走（只显示本页自己的设置）。 */
 const bandSettingsLabel = computed(() =>
   activeTab.value === CACHE_TAB ? "打开缓存设置" : activeTab.value === ORGANIZE_TAB ? "打开整理设置" : "打开STRM设置",
 );
@@ -465,13 +556,6 @@ const editingTask = computed(() => {
 const strmScheduleLockedReason = computed(() => {
   if (!editingTask.value?.automation_managed) return "";
   return "该 STRM 任务当前正被自动联动接管，不能直接改回全天或时间段；如需恢复定时，请先从相关自动联动中移除后再调整。";
-});
-
-const { display: sourceDirDisplay, title: sourceDirTitle } = useAccountPathLabel({
-  accountId: computed(() => form.account_id),
-  path: computed(() => form.path),
-  accounts,
-  showLeafOnly: true,
 });
 
 function formatFileCount(count: number): string {
@@ -508,12 +592,6 @@ function scanElapsedText(task: StrmTask): string {
   return formatElapsedMs(1000);
 }
 
-function displayTaskName(name: string): string {
-  const chars = Array.from(name || "");
-  if (chars.length <= 7) return name || "";
-  return `${chars.slice(0, 7).join("")}...`;
-}
-
 function formatLastScan(value?: string): string {
   if (!value) return "未执行";
   const formatted = formatTime(value);
@@ -523,6 +601,7 @@ function formatLastScan(value?: string): string {
 function scanStatusVariant(task: StrmTask): AdminRunStatusVariant {
   if (isStrmTaskScanning(task)) return "running";
   if (task.last_scan_status === "ok" || task.last_scan_status === "success") return "success";
+  if (task.last_scan_status === "partial") return "warning";
   if (task.last_scan_status === "failed" || task.last_scan_status === "error" || task.last_scan_status === "protected") return "error";
   return "pending";
 }
@@ -564,22 +643,49 @@ function lastScanSummary(task: StrmTask): string {
   if (task.last_scan_status === "protected") {
     return task.error_message?.trim() || "安全保护阻止清理";
   }
+  if (task.last_scan_status === "stopped") return "执行已停止";
   const parts: string[] = [];
+  if (task.last_scan_status === "partial") parts.push(task.error_message?.trim() || "部分失败");
   const created = Number(task.generated_count || 0);
   const updated = Number(task.updated_count || 0);
   const deleted = Number(task.removed_count || 0);
   if (created > 0) parts.push(`新增 ${created}`);
   if (updated > 0) parts.push(`改写 ${updated}`);
   if (deleted > 0) parts.push(`删除 ${deleted}`);
-  if (!parts.length) parts.push("无变更");
-  return parts.join(" · ");
+  return parts.join(" · ") || "本地无变更";
 }
 
-function lastScanTitle(task: StrmTask): string {
-  const parts = [lastScanPrimaryText(task)];
-  const summary = lastScanSummary(task);
-  if (summary) parts.push(summary);
-  return parts.join("\n");
+function lastScanResultLabel(task: StrmTask): string {
+  if (isStrmTaskScanning(task)) return "扫描中";
+  if (!task.last_scan) return "未执行";
+  switch (task.last_scan_status) {
+    case "ok":
+    case "success":
+      return "成功";
+    case "partial":
+      return "部分失败";
+    case "failed":
+    case "error":
+      return "失败";
+    case "protected":
+      return "未清理";
+    case "stopped":
+      return "已停止";
+    default:
+      return "已完成";
+  }
+}
+
+function lastScanReportSummary(task: StrmTask): string {
+  if (isStrmTaskScanning(task)) return "";
+  const result = lastScanResultLabel(task);
+  const summary = lastScanSummary(task).trim();
+  if (!summary || summary === result) return "";
+  if (summary.startsWith(result)) {
+    return summary.slice(result.length).replace(/^[\s·—-]+/, "").trim();
+  }
+  if (result === "已停止" && summary === "执行已停止") return "";
+  return summary;
 }
 
 function hasScanningTasks(): boolean {
@@ -880,7 +986,7 @@ async function handleDelete(task: StrmTask) {
   const taskID = task.id;
   const result = await showConfirm({
     title: "删除 STRM 任务",
-    message: `确定删除任务「${task.name}」吗？`,
+    message: `确定删除任务「${task.name}」及其同步账单吗？`,
     hint: "如需同时删除本地 STRM 文件，请勾选下方选项。",
     checkboxLabel: "同时删除本地 STRM 文件",
     icon: "trash",
@@ -962,7 +1068,7 @@ function closeBranchDialog() {
 
 async function onBranchFolderPicked(payload: { accountId: number; parentId: string; path: string; dirs?: string[] }) {
   if (!branchTask.value?.id) return;
-  const taskPath = (branchTask.value.path || "/").replace(/\/+$/, "") || "/";
+  const taskPath = (branchTask.value.path || "").replace(/\/+$/, "");
   const picked = (payload.path || "/").replace(/\/+$/, "") || "/";
   if (picked !== taskPath && !picked.startsWith(`${taskPath}/`)) {
     toast.error("分支目录必须在任务源目录下");
@@ -1031,12 +1137,17 @@ function activatePage() {
   if (activatedOnce && strmListReady.value) void loadTasks(true);
   activatedOnce = true;
   if (activeTab.value === STRM_TAB) tasksPolling.sync();
+  scheduleBandGuide();
 }
 
 function deactivatePage() {
   pageActive = false;
   tasksPolling.stop();
   document.removeEventListener("visibilitychange", onVisibilityChange);
+  if (bandGuideFrame) cancelAnimationFrame(bandGuideFrame);
+  bandGuideFrame = 0;
+  bandGuideOpen.value = false;
+  bandGuideTarget.value = null;
     // 离开 KeepAlive 任务页时收回 Teleport 抽屉，避免覆盖新页面。
   if (settingsDrawerOpen.value) {
     if (drawerDirty.value) revertDrawerSettings();
@@ -1047,6 +1158,7 @@ function deactivatePage() {
 onMounted(async () => {
   await refreshAll();
   if (pageActive && activeTab.value === STRM_TAB) tasksPolling.sync();
+  scheduleBandGuide();
 });
 
 onActivated(activatePage);
@@ -1069,47 +1181,19 @@ watch(activeTab, (tab) => {
     tasksPolling.stop();
   }
 });
+
+watch([bandGuideReady, bandGuideSeen, bandHidden, activeTab, bandIsMobile], () => {
+  if (bandGuideOpen.value) {
+    bandGuideOpen.value = false;
+    bandGuideTarget.value = null;
+  }
+  scheduleBandGuide();
+});
 </script>
 
 <template>
   <div class="settings strm-page">
-    <SectionTabBar :model-value="activeTab" :tabs="tabs" @update:model-value="setActiveTab">
-      <template #actions>
-        <BandMenuButton
-          v-if="bandHidden"
-          :settings-label="bandSettingsLabel"
-          @show-panel="handleShowBand"
-          @open-settings="openSettingsDrawer()"
-        />
-        <AppButton
-          v-if="activeTab === CACHE_TAB"
-          type="button"
-          variant="primary"
-          @click="retentionPanelRef?.openCreate()"
-        >
-          添加任务
-        </AppButton>
-        <AppButton v-else-if="activeTab === STRM_TAB" type="button" variant="primary" @click="openCreate">
-          添加任务
-        </AppButton>
-        <AppButton
-          v-else-if="activeTab === ORGANIZE_TAB"
-          type="button"
-          variant="primary"
-          @click="organizePanelRef?.openCreate()"
-        >
-          添加任务
-        </AppButton>
-        <AppButton
-          v-else-if="activeTab === AUTOMATION_TAB"
-          type="button"
-          variant="primary"
-          @click="automationPanelRef?.openCreate()"
-        >
-          新增联动
-        </AppButton>
-      </template>
-    </SectionTabBar>
+    <AppTabBar :model-value="activeTab" :tabs="tabs" @update:model-value="setActiveTab" />
 
     <div v-if="tabsVisited[CACHE_TAB]" v-show="activeTab === CACHE_TAB">
       <div class="cache-task-panel">
@@ -1122,144 +1206,198 @@ watch(activeTab, (tab) => {
           @open-settings="openSettingsDrawer('cache')"
           @dismiss="handleHideBand"
         />
-        <CacheRetentionPanel ref="retentionPanelRef" @stats="cacheTaskStats = $event" />
+        <AdminStartupBanner :seconds="cacheStartupRemaining" />
+        <section class="task-panel-card">
+          <TaskPanelHeader
+            title="缓存任务"
+            description="定期预热目录列表缓存，减少浏览时的 API 请求。"
+            watermark="CACHE"
+            :count="cacheTaskStats.total"
+          >
+            <template #actions>
+              <BandMenuButton
+                :panel-hidden="bandHidden"
+                :settings-label="bandSettingsLabel"
+                @show-panel="handleShowBand"
+                @open-settings="openSettingsDrawer()"
+              />
+              <AppButton
+                class="task-panel-primary-action"
+                type="button"
+                variant="primary"
+                @click="retentionPanelRef?.openCreate()"
+              >
+                添加任务
+              </AppButton>
+            </template>
+          </TaskPanelHeader>
+          <CacheRetentionPanel
+            ref="retentionPanelRef"
+            @stats="cacheTaskStats = $event"
+            @startup="cacheStartupRemaining = $event"
+          />
+        </section>
       </div>
     </div>
 
     <div v-show="activeTab === STRM_TAB" class="strm-task-panel">
       <StrmSignalBand
         v-if="!bandHidden"
-        :total="tasks.length"
-        :enabled="enabledCount"
-        :error="errorCount"
-        :scanning="strmScanningCount"
-        :scan-success-rate="strmScanSuccessRate"
-        :plan-items="strmPlanItems"
-        :next-run-at="strmNextRunAt"
-        :next-run-task="strmNextRunTask"
+        :tasks="tasks"
         :settings="strmSettingsSummary"
         :settings-loading="strmSettingsSummaryLoading"
         @open-settings="openSettingsDrawer('strm')"
         @dismiss="handleHideBand"
       />
-
       <AdminStartupBanner :seconds="startupRemainingDisplay" />
 
-      <AdminEmptyState
-        v-if="strmListReady && !refreshing && !tasks.length"
-        icon="hand-play"
-        title="还没有 STRM 任务"
-        description="添加任务后，系统会定期扫描网盘目录并生成本地 .strm 播放链接文件。"
-      >
-        <AppButton type="button" variant="primary" @click="openCreate">添加第一个任务</AppButton>
-      </AdminEmptyState>
+      <section class="task-panel-card">
+        <TaskPanelHeader
+          title="STRM 任务"
+          description="添加任务后，系统会定期扫描网盘目录并生成本地 .strm 播放链接文件。"
+          watermark="STRM"
+          :count="tasks.length"
+        >
+          <template #actions>
+            <BandMenuButton
+              :panel-hidden="bandHidden"
+              :settings-label="bandSettingsLabel"
+              @show-panel="handleShowBand"
+              @open-settings="openSettingsDrawer()"
+            />
+            <AppButton class="task-panel-primary-action" type="button" variant="primary" @click="openCreate">添加任务</AppButton>
+          </template>
+        </TaskPanelHeader>
 
-      <div v-else-if="tasks.length" class="admin-panel-table-wrap strm-task-table-wrap">
-        <table class="admin-table strm-task-table">
-          <thead>
-            <tr>
-              <th>任务</th>
-              <th class="strm-task-table__path-col">目录</th>
-              <th>最后扫描</th>
-              <th class="strm-task-table__actions">操作</th>
-            </tr>
-          </thead>
-          <tbody ref="strmTaskList">
-            <tr v-for="task in tasks" :key="task.id" class="strm-task-row" :data-dust-key="`strm-task-${task.id}`">
-              <td>
-                <div class="strm-task-main" :title="task.name">
-                  <div class="strm-task-name">
-                    <span class="strm-task-name__text">{{ displayTaskName(task.name) }}</span>
-                    <AdminStatusPill :tone="isStrmTaskEnabled(task) ? 'success' : 'warning'">
-                      {{ isStrmTaskEnabled(task) ? "已启用" : "已禁用" }}
-                    </AdminStatusPill>
+        <AdminEmptyState
+          v-if="strmListReady && !refreshing && !tasks.length"
+          icon="hand-play"
+          title="还没有 STRM 任务"
+        />
+
+        <AdminList
+          v-else-if="tasks.length"
+          :columns="strmColumns"
+          :rows="tasks"
+          row-key="id"
+          :row-detail="isStrmTaskScanning"
+          :row-attrs="task => ({ 'data-dust-key': `strm-task-${task.id}` })"
+          :body-ref="setStrmTaskList"
+        >
+          <template #head-last-scan>
+            <div class="strm-scan-heading">
+              <span>最后扫描</span>
+              <AdminTableActionBtn icon="log" title="查看同步账单" @click="historyOpen = true" />
+            </div>
+          </template>
+          <template #cell-task="{ row: task }">
+            <div class="task-tile-main">
+              <div class="strm-task-name">
+                <span class="strm-task-name__text">{{ task.name }}</span>
+                <AdminStateBadge
+                  :tone="isStrmTaskEnabled(task) ? 'success' : 'muted'"
+                  text-only
+                  :aria-label="isStrmTaskEnabled(task) ? '已启用' : '已禁用'"
+                >
+                  {{ isStrmTaskEnabled(task) ? "ON" : "OFF" }}
+                </AdminStateBadge>
+              </div>
+            </div>
+          </template>
+          <template #cell-path="{ row: task }">
+            <div class="strm-task-path">{{ task.path }}</div>
+          </template>
+          <template #cell-last-scan="{ row: task }">
+            <AdminRunReport
+              :variant="scanStatusVariant(task)"
+              :label="lastScanResultLabel(task)"
+              :summary="lastScanReportSummary(task)"
+            />
+          </template>
+          <template #row-detail="{ row: task }">
+            <AdminRunActivity
+              :variant="scanStatusVariant(task)"
+              :primary="lastScanPrimaryText(task)"
+              :summary="lastScanSummary(task)"
+            />
+          </template>
+          <template #cell-actions="{ row: task }">
+            <AdminRowActions>
+              <div class="strm-task-actions">
+                <AdminEnableToggle
+                  :enabled="isStrmTaskEnabled(task)"
+                  aria-label="任务启用切换"
+                  @enable="setTaskEnabled(task, $event)"
+                />
+                <AdminTableActionBtn
+                  v-if="isStrmTaskScanning(task)"
+                  icon="stop"
+                  title="强制停止"
+                  danger
+                  @click="handleForceStop(task)"
+                />
+                <div v-else class="strm-run-menu-wrap">
+                  <AdminTableActionBtn
+                    icon="play"
+                    title="立即执行"
+                    :no-tip="task.branch_check_enabled"
+                    @click="handleRunButtonClick(task)"
+                  />
+                  <div v-if="task.branch_check_enabled" class="strm-run-menu">
+                    <button type="button" @click="handleRun(task, 'full')">全部执行</button>
+                    <button type="button" @click="handleRun(task, 'branch')">分支执行</button>
                   </div>
                 </div>
-              </td>
-              <td class="strm-task-path strm-task-table__path-col" :title="task.path">{{ task.path }}</td>
-              <td>
-                <AdminRunStatusCell
-                  :title="lastScanTitle(task)"
-                  :primary="lastScanPrimaryText(task)"
-                  :summary="lastScanSummary(task)"
-                  :variant="scanStatusVariant(task)"
-                  :live="isStrmTaskScanning(task)"
-                  :primary-tone="isStrmTaskScanning(task) ? 'default' : 'muted'"
-                />
-              </td>
-              <td class="admin-table__actions">
-                <AdminRowActions>
-                  <div class="strm-task-actions">
-                    <AdminEnableToggle
-                      :enabled="isStrmTaskEnabled(task)"
-                      aria-label="任务启用切换"
-                      @enable="setTaskEnabled(task, $event)"
-                    />
-                    <AdminTableActionBtn
-                      v-if="isStrmTaskScanning(task)"
-                      icon="stop"
-                      title="强制停止"
-                      danger
-                      @click="handleForceStop(task)"
-                    />
-                    <div v-else class="strm-run-menu-wrap">
-                      <AdminTableActionBtn
-                        icon="play"
-                        title="立即执行"
-                        :no-tip="task.branch_check_enabled"
-                        @click="handleRunButtonClick(task)"
-                      />
-                      <div v-if="task.branch_check_enabled" class="strm-run-menu">
-                        <button type="button" @click="handleRun(task, 'full')">全部执行</button>
-                        <button type="button" @click="handleRun(task, 'branch')">分支执行</button>
-                      </div>
-                    </div>
-                    <AdminTableActionBtn icon="edit" title="修改" @click="openEdit(task)" />
-                    <AdminTableActionBtn icon="delete" title="删除" danger @click="handleDelete(task)" />
-                  </div>
-                  <template #menu>
-                    <button
-                      type="button"
-                      class="admin-row-actions__item"
-                      @click="setTaskEnabled(task, !isStrmTaskEnabled(task))"
-                    >
-                      {{ isStrmTaskEnabled(task) ? "禁用任务" : "启用任务" }}
-                    </button>
-                    <button
-                      v-if="isStrmTaskScanning(task)"
-                      type="button"
-                      class="admin-row-actions__item admin-row-actions__item--danger"
-                      @click="handleForceStop(task)"
-                    >
-                      强制停止
-                    </button>
-                    <template v-else-if="task.branch_check_enabled">
-                      <button type="button" class="admin-row-actions__item" @click="handleRun(task, 'full')">
-                        全部执行
-                      </button>
-                      <button type="button" class="admin-row-actions__item" @click="handleRun(task, 'branch')">
-                        分支执行
-                      </button>
-                    </template>
-                    <button v-else type="button" class="admin-row-actions__item" @click="handleRun(task, 'full')">
-                      立即执行
-                    </button>
-                    <button type="button" class="admin-row-actions__item" @click="openEdit(task)">修改</button>
-                    <button
-                      type="button"
-                      class="admin-row-actions__item admin-row-actions__item--danger"
-                      @click="handleDelete(task)"
-                    >
-                      删除
-                    </button>
-                  </template>
-                </AdminRowActions>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+                <AdminTableActionBtn icon="edit" title="修改" @click="openEdit(task)" />
+                <AdminTableActionBtn icon="delete" title="删除" danger @click="handleDelete(task)" />
+              </div>
+              <template #menu>
+                <button
+                  type="button"
+                  class="admin-row-actions__item"
+                  @click="setTaskEnabled(task, !isStrmTaskEnabled(task))"
+                >
+                  {{ isStrmTaskEnabled(task) ? "禁用任务" : "启用任务" }}
+                </button>
+                <button
+                  v-if="isStrmTaskScanning(task)"
+                  type="button"
+                  class="admin-row-actions__item admin-row-actions__item--danger"
+                  @click="handleForceStop(task)"
+                >
+                  强制停止
+                </button>
+                <template v-else-if="task.branch_check_enabled">
+                  <button type="button" class="admin-row-actions__item" @click="handleRun(task, 'full')">
+                    全部执行
+                  </button>
+                  <button type="button" class="admin-row-actions__item" @click="handleRun(task, 'branch')">
+                    分支执行
+                  </button>
+                </template>
+                <button v-else type="button" class="admin-row-actions__item" @click="handleRun(task, 'full')">
+                  立即执行
+                </button>
+                <button type="button" class="admin-row-actions__item" @click="openEdit(task)">修改</button>
+                <button
+                  type="button"
+                  class="admin-row-actions__item admin-row-actions__item--danger"
+                  @click="handleDelete(task)"
+                >
+                  删除
+                </button>
+              </template>
+            </AdminRowActions>
+          </template>
+        </AdminList>
+      </section>
     </div>
+
+    <StrmRunHistoryDialog
+      v-if="historyOpen"
+      :tasks="historyTasks"
+      @close="historyOpen = false"
+    />
 
     <div v-if="tabsVisited[ORGANIZE_TAB]" v-show="activeTab === ORGANIZE_TAB">
       <div class="organize-task-panel">
@@ -1278,12 +1416,65 @@ watch(activeTab, (tab) => {
           @open-settings="openSettingsDrawer('organize')"
           @dismiss="handleHideBand"
         />
-        <MediaOrganizePanel ref="organizePanelRef" @stats="organizeTaskStats = $event" />
+        <section class="task-panel-card">
+          <TaskPanelHeader
+            title="目录整理"
+            description="添加整理任务后，可以预览整理目标，并在确认无误后手动执行。"
+            watermark="ORGANIZE"
+            :count="organizeTaskStats.total"
+          >
+            <template #actions>
+              <BandMenuButton
+                :panel-hidden="bandHidden"
+                :settings-label="bandSettingsLabel"
+                @show-panel="handleShowBand"
+                @open-settings="openSettingsDrawer()"
+              />
+              <AppButton
+                class="task-panel-primary-action"
+                type="button"
+                variant="primary"
+                @click="organizePanelRef?.openCreate()"
+              >
+                添加任务
+              </AppButton>
+            </template>
+          </TaskPanelHeader>
+          <MediaOrganizePanel ref="organizePanelRef" @stats="organizeTaskStats = $event" />
+        </section>
       </div>
     </div>
 
     <div v-if="tabsVisited[AUTOMATION_TAB]" v-show="activeTab === AUTOMATION_TAB">
-      <AutomationPanel ref="automationPanelRef" />
+      <div class="automation-task-panel">
+        <AutomationSignalBand
+          v-if="!bandHidden"
+          :stats="automationSignalStats"
+          @open-runs="automationPanelRef?.openRuns()"
+          @dismiss="handleHideBand"
+        />
+        <AutomationPanel
+          ref="automationPanelRef"
+          @signal-stats="automationSignalStats = $event"
+        >
+          <template #head-actions>
+            <BandMenuButton
+              :panel-hidden="bandHidden"
+              :show-settings="false"
+              @show-panel="handleShowBand"
+            />
+            <AppButton
+              v-if="automationPanelRef?.canOpenBuilder"
+              class="task-panel-primary-action"
+              type="button"
+              variant="primary"
+              @click="automationPanelRef?.openCreate()"
+            >
+              新增联动
+            </AppButton>
+          </template>
+        </AutomationPanel>
+      </div>
     </div>
 
     <AdminSettingsDrawer
@@ -1305,121 +1496,135 @@ watch(activeTab, (tab) => {
       <MediaOrganizeSettings v-if="drawerKindsVisited.organize" v-show="drawerKind === 'organize'" ref="organizeSettingsRef" />
     </AdminSettingsDrawer>
 
-    <AppModal
+    <TaskTileDialog
       :open="dialogOpen"
-      size="account"
       :title="editingId ? '编辑 STRM 任务' : '添加 STRM 任务'"
+      banner-title="STRM任务"
+      banner-sub="MEDIA SYNC"
+      description="把网盘目录，变成 Emby 能识别的片库。"
+      mark="STRM"
+      :facts="strmRailFacts"
       @close="closeTaskDialog"
     >
-      <div class="strm-form" :class="{ 'strm-form--repair-active': strmRepairPhase !== 'idle' }">
-        <div class="strm-form__row">
-          <FormField label="任务名称">
-            <AppInput v-model="form.name" placeholder="例如：电影库" />
-          </FormField>
-          <FormField label="扫描方式">
-            <AppSelect v-model="form.scan_mode" :options="scanModeOptions" />
-          </FormField>
+      <form
+        class="task-tile-form"
+        autocomplete="off"
+        :class="{ 'strm-form--repair-active': strmRepairPhase !== 'idle' }"
+        @submit.prevent
+      >
+        <TaskSourceTile :account-id="form.account_id" :path="form.path" show-leaf-only @pick="pickerOpen = true" />
+
+        <label class="task-tile">
+          <span class="task-tile__label">任务名称</span>
+          <input v-model="form.name" class="task-tile__input" placeholder="例如：电影库" autocomplete="off" />
+        </label>
+
+        <div class="task-tile">
+          <span class="task-tile__label">扫描方式</span>
+          <AppSelect v-model="form.scan_mode" :options="scanModeOptions" variant="cards" aria-label="扫描方式" />
         </div>
 
-        <div class="strm-form__row">
-          <FormField label="分组目录">
-            <template #help>
-              <SettingsHelpTooltip title="分组目录说明">
-                <p>STRM 文件生成到哪个父文件夹下，用来把多个任务归进同一个媒体库目录。</p>
-                <p>留空 = 直接生成在 STRM 根目录；填「电影」= 生成到 /app/strm/电影/任务名/，支持多级「电影/港台」。</p>
-                <p>示例：两个任务都填「电影」，任务名「电影1」「电影2」，会得到 /app/strm/电影/电影1 和 /app/strm/电影/电影2，Emby 只需勾选「电影」文件夹。</p>
-              </SettingsHelpTooltip>
-            </template>
-            <AppInput v-model="form.group_dir" placeholder="留空则生成在根目录，如：电影" />
-          </FormField>
-          <FormField label="选择账号及目录">
-            <AccountFolderField
-              :display="sourceDirDisplay"
-              :title="sourceDirTitle"
-              @browse="pickerOpen = true"
-            />
-          </FormField>
+        <div class="task-tile">
+          <div class="task-tile__label task-tile__label--with-help">
+            <label :for="groupDirId">分组目录</label>
+            <SettingsHelpTooltip title="分组目录说明" trigger="click">
+              <p>分组目录是任务输出的上一级目录，可把多个任务归到同一个媒体库。</p>
+              <p>留空时，任务目录直接生成在 STRM 根目录下。填写「电影」时，生成到「电影/任务名」，也支持「电影/港台」这样的多级目录。</p>
+              <p>例如两个电影任务都填「电影」，Emby 只需添加这一个分组目录。</p>
+            </SettingsHelpTooltip>
+          </div>
+          <input
+            :id="groupDirId"
+            v-model="form.group_dir"
+            class="task-tile__input"
+            placeholder="留空则生成在根目录"
+            autocomplete="off"
+          />
         </div>
 
-        <div class="strm-form__row">
-          <FormField label="API额外补偿间隔(毫秒)">
-            <AppInput v-model="form.api_interval" type="number" min="0" max="5000" />
-          </FormField>
-          <FormField label="执行计划">
-            <TimeWindowField
-              :display="timeWindowDisplay"
-              :start-time="form.time_start"
-              :end-time="form.time_end"
-              :all-day="form.time_window_mode === 'always'"
-              :allow-manual="true"
-              :mode="timePickerMode"
-              :manual-locked="Boolean(strmScheduleLockedReason)"
-              :manual-locked-reason="strmScheduleLockedReason || undefined"
-              @confirm="onTimeWheelConfirm"
-            />
-          </FormField>
+        <div class="task-tile">
+          <span class="task-tile__label">执行计划</span>
+          <TimeWindowField
+            :display="timeWindowDisplay"
+            :start-time="form.time_start"
+            :end-time="form.time_end"
+            :all-day="form.time_window_mode === 'always'"
+            :allow-manual="true"
+            :mode="timePickerMode"
+            :manual-locked="Boolean(strmScheduleLockedReason)"
+            :manual-locked-reason="strmScheduleLockedReason || undefined"
+            @confirm="onTimeWheelConfirm"
+          />
         </div>
 
-        <button type="button" class="strm-advanced-toggle" @click="showAdvanced = !showAdvanced">
-          {{ showAdvanced ? "收起选项" : "更多选项" }}
-          <svg class="strm-advanced-toggle__icon" :class="{ 'strm-advanced-toggle__icon--open': showAdvanced }" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
+        <label class="task-tile task-tile--number">
+          <span class="task-tile__label">额外间隔（ms）</span>
+          <span class="task-tile__number">
+            <input v-model.number="form.api_interval" type="number" min="0" max="5000" aria-label="额外 API 间隔（毫秒）" autocomplete="off" />
+          </span>
+        </label>
+
+        <button type="button" class="task-tile task-tile--advanced" @click="showAdvanced = !showAdvanced">
+          <span class="task-tile__label">高级设置</span>
+          <span class="task-tile__advanced-row">4 项 <span class="task-tile__chev" :class="{ 'is-open': showAdvanced }">⌄</span></span>
         </button>
 
         <template v-if="showAdvanced">
-          <div class="strm-form__row">
-            <FormField label="排除目录关键词">
-              <AppInput v-model="form.exclude_dir_keywords" placeholder="例如：sample;预告;花絮" />
-            </FormField>
-            <FormField label="排除文件关键词">
-              <AppInput v-model="form.exclude_file_keywords" placeholder="例如：sample;trailer;预告" />
-            </FormField>
+          <label class="task-tile">
+            <span class="task-tile__label">排除目录关键词</span>
+            <input
+              v-model="form.exclude_dir_keywords"
+              class="task-tile__input"
+              placeholder="sample;预告;花絮"
+              autocomplete="off"
+            />
+          </label>
+
+          <label class="task-tile">
+            <span class="task-tile__label">排除文件关键词</span>
+            <input
+              v-model="form.exclude_file_keywords"
+              class="task-tile__input"
+              placeholder="sample;trailer;预告"
+              autocomplete="off"
+            />
+          </label>
+
+          <div class="task-tile">
+            <span class="task-tile__label">同步元数据</span>
+            <AppSelect v-model="form.sync_metadata" :options="metadataSyncOptions" variant="cards" aria-label="同步元数据" />
           </div>
 
-          <div class="strm-form__row">
-            <FormField label="同步元数据">
-              <AppSelect
-                v-model="form.sync_metadata"
-                :options="metadataSyncOptions"
-                placeholder="请选择是否同步元数据"
-              />
-            </FormField>
-            <FormField label="分支检查">
-              <div class="strm-branch-control" :class="{ 'strm-branch-control--on': form.branch_check_enabled }">
-                <button
-                  type="button"
-                  class="strm-branch-toggle"
-                  @click="form.branch_check_enabled = !form.branch_check_enabled"
-                >
-                  <span class="strm-branch-toggle__dot" />
-                  <span class="strm-branch-toggle__text">{{ form.branch_check_enabled ? "开启" : "关闭" }}</span>
-                </button>
-                <button
-                  type="button"
-                  class="strm-branch-edit"
-                  title="编辑分支"
-                  :disabled="!editingId"
-                  @click="openBranchDialog"
-                >
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M3 4h10" />
-                    <path d="M3 8h10" />
-                    <path d="M3 12h6" />
-                    <path d="M11.5 10.5v3" />
-                    <path d="M10 12h3" />
-                  </svg>
-                </button>
-              </div>
-            </FormField>
+          <div class="task-tile">
+            <span class="task-tile__label">分支检查</span>
+            <div class="task-tile__branch">
+              <button
+                type="button"
+                class="task-tile__switch"
+                :class="{ 'is-on': form.branch_check_enabled }"
+                @click="form.branch_check_enabled = !form.branch_check_enabled"
+              >
+                <span class="task-tile__switch-dot" />
+                <span>{{ form.branch_check_enabled ? "开启" : "关闭" }}</span>
+              </button>
+              <button
+                type="button"
+                class="task-tile__branch-edit"
+                title="编辑分支"
+                :disabled="!editingId"
+                @click="openBranchDialog"
+              >
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 4h10" />
+                  <path d="M3 8h10" />
+                  <path d="M3 12h6" />
+                  <path d="M11.5 10.5v3" />
+                  <path d="M10 12h3" />
+                </svg>
+              </button>
+            </div>
           </div>
         </template>
-
-        <div v-if="strmRepairPhase === 'idle'" class="modal-form__footer">
-          <AppButton type="button" variant="primary" :disabled="submitting" @click="submitTask">
-            {{ submitting ? "保存中…" : "保存" }}
-          </AppButton>
-        </div>
 
         <div v-if="strmRepairPhase !== 'idle'" class="strm-repair-overlay">
           <div v-if="strmRepairPhase === 'prompt'" class="strm-repair-panel">
@@ -1458,8 +1663,13 @@ watch(activeTab, (tab) => {
             </div>
           </div>
         </div>
-      </div>
-    </AppModal>
+      </form>
+      <template v-if="strmRepairPhase === 'idle'" #footer>
+        <AppButton type="button" variant="primary" :disabled="submitting" @click="submitTask">
+          {{ submitting ? "保存中…" : "保存" }}
+        </AppButton>
+      </template>
+    </TaskTileDialog>
 
     <AppModal :open="branchDialogOpen" size="branch" :title="branchDialogTitle" @close="closeBranchDialog">
       <div class="strm-branch-dialog">
@@ -1594,6 +1804,15 @@ watch(activeTab, (tab) => {
       @close="branchPickerOpen = false"
       @resolve="onBranchFolderPicked"
     />
+
+    <BandGuideOverlay
+      :open="bandGuideOpen"
+      :targets="bandGuideTarget"
+      :saving="bandGuideSaving"
+      :show-settings="activeTab !== AUTOMATION_TAB"
+      :panel-hidden="bandHidden"
+      @acknowledge="dismissBandGuide"
+    />
   </div>
 </template>
 
@@ -1604,72 +1823,49 @@ watch(activeTab, (tab) => {
 
 .strm-task-panel,
 .cache-task-panel,
-.organize-task-panel {
+.organize-task-panel,
+.automation-task-panel {
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
-.strm-task-table-wrap {
+.task-panel-card {
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
   overflow: visible;
 }
 
-.strm-task-table {
-  table-layout: fixed;
+.task-panel-card :deep(.admin-empty-state) {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
-.strm-task-row {
+.strm-scan-heading {
   position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  white-space: nowrap;
 }
 
-.strm-task-row:hover {
-  z-index: 30;
+.strm-scan-heading :deep(.aatip) {
+  position: absolute;
+  top: 50%;
+  left: calc(100% + 4px);
+  transform: translateY(-50%);
 }
 
-.strm-task-table th:nth-child(1),
-.strm-task-table td:nth-child(1) {
-  width: 14%;
+.strm-scan-heading :deep(.admin-table__action-btn) {
+  width: 28px;
+  height: 28px;
 }
 
-.strm-task-table th:nth-child(2),
-.strm-task-table td:nth-child(2) {
-  width: 16%;
-}
-
-.strm-task-table th:nth-child(3),
-.strm-task-table td:nth-child(3) {
-  width: 48%;
-  min-width: 280px;
-}
-
-.strm-task-table td:first-child,
-.strm-task-table td:nth-child(2) {
-  overflow: hidden;
-  max-width: 0;
-}
-
-.strm-task-table td:nth-child(3) {
-  overflow: hidden;
-  min-width: 0;
-}
-
-.strm-task-table th:last-child,
-.strm-task-table td:last-child {
-  width: 22%;
-  text-align: center;
-}
-
-.strm-task-row {
-  position: relative;
-  transition: background-color 0.18s ease;
-}
-
-.strm-task-row:hover {
-  background: color-mix(in srgb, var(--brand) 3%, var(--surface));
-  z-index: 20;
-}
-
-.strm-task-main {
+.task-tile-main {
   min-width: 0;
 }
 
@@ -1691,6 +1887,7 @@ watch(activeTab, (tab) => {
 }
 
 .strm-task-path {
+  display: block;
   color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1699,8 +1896,8 @@ watch(activeTab, (tab) => {
 
 .strm-task-actions {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
   align-items: center;
   gap: 8px;
 }
@@ -1767,44 +1964,10 @@ watch(activeTab, (tab) => {
   color: var(--brand);
 }
 
-@media (max-width: 720px) {
-  .strm-form__row,
+@media (max-width: 768px) {
   .strm-branch-columns {
     grid-template-columns: 1fr;
   }
-
-  .strm-task-table__path-col {
-    display: none;
-  }
-
-  .strm-task-table th,
-  .strm-task-table td {
-    padding: 10px 8px;
-  }
-
-  .strm-task-table th:nth-child(1),
-  .strm-task-table td:nth-child(1) {
-    width: 42%;
-  }
-
-  .strm-task-table th:nth-child(3),
-  .strm-task-table td:nth-child(3) {
-    width: auto;
-    min-width: 160px;
-  }
-
-  .strm-task-table th:last-child,
-  .strm-task-table td:last-child {
-    width: 48px;
-    text-align: right;
-  }
-}
-
-.strm-form {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
 }
 
 .strm-form--repair-active > :not(.strm-repair-overlay) {
@@ -1874,139 +2037,6 @@ watch(activeTab, (tab) => {
 .strm-repair-loading__title {
   font-size: 15px;
   color: var(--text);
-}
-
-.strm-form__row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-}
-
-.strm-advanced-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0;
-  border: none;
-  background: none;
-  font-size: 13px;
-  color: #94a3b8;
-  cursor: pointer;
-  user-select: none;
-  transition: color 0.2s;
-}
-
-.strm-advanced-toggle:hover {
-  color: #3b82f6;
-}
-
-.strm-advanced-toggle__icon {
-  width: 16px;
-  height: 16px;
-  transition: transform 0.2s;
-}
-
-.strm-advanced-toggle__icon--open {
-  transform: rotate(180deg);
-}
-
-.strm-branch-control {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 42px;
-  align-items: stretch;
-  min-height: 40px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-  background: var(--surface);
-  transition: border-color 0.15s, box-shadow 0.15s;
-}
-
-.strm-branch-control--on {
-  border-color: color-mix(in srgb, var(--brand) 35%, var(--border));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 10%, transparent);
-}
-
-.strm-branch-toggle,
-.strm-branch-edit {
-  margin: 0;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-
-.strm-branch-toggle {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  padding: 0 12px;
-  text-align: left;
-}
-
-.strm-branch-toggle:hover {
-  background: color-mix(in srgb, var(--surface-sunken) 70%, transparent);
-}
-
-.strm-branch-toggle__dot {
-  position: relative;
-  flex-shrink: 0;
-  width: 28px;
-  height: 16px;
-  border-radius: var(--radius-pill);
-  background: var(--border-soft);
-  transition: background 0.2s ease;
-}
-
-.strm-branch-toggle__dot::after {
-  content: "";
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.18);
-  transition: transform 0.2s ease;
-}
-
-.strm-branch-control--on .strm-branch-toggle__dot {
-  background: var(--brand);
-}
-
-.strm-branch-control--on .strm-branch-toggle__dot::after {
-  transform: translateX(12px);
-}
-
-.strm-branch-toggle__text {
-  font-size: 13px;
-  color: var(--text);
-  line-height: 1;
-}
-
-.strm-branch-edit {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-left: 1px solid var(--border-soft) !important;
-}
-
-.strm-branch-edit svg {
-  width: 16px;
-  height: 16px;
-}
-
-.strm-branch-edit:hover:not(:disabled) {
-  color: var(--brand);
-  background: color-mix(in srgb, var(--surface-sunken) 70%, transparent);
-}
-
-.strm-branch-edit:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 .strm-branch-dialog {
@@ -2240,6 +2270,23 @@ watch(activeTab, (tab) => {
 .strm-branch-row__delete:hover {
   background: color-mix(in srgb, var(--danger) 10%, transparent);
   color: var(--danger);
+}
+
+@media (max-width: 768px) {
+  .task-panel-primary-action {
+    position: fixed;
+    right: max(14px, calc(env(safe-area-inset-right) + 14px));
+    bottom: calc(16px + env(safe-area-inset-bottom));
+    z-index: 60;
+    min-height: 44px;
+    padding: 0 18px;
+    border-radius: 999px;
+    box-shadow: 0 8px 24px color-mix(in srgb, var(--brand) 32%, transparent);
+  }
+
+  .task-panel-primary-action:disabled {
+    box-shadow: none;
+  }
 }
 
 </style>

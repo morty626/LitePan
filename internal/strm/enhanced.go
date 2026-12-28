@@ -38,17 +38,11 @@ func describeEnhancedDirs(entries []driver.FullListEntry) map[string]unresolvedE
 	return details
 }
 
-func useEnhancedScan(ctx context.Context, task *domain.StrmTask, deps ScanDeps, runMode string) (bool, error) {
-	if !deps.Settings.Tool115TreeEnabled || !task.Recursive {
+func useEnhancedScan(ctx context.Context, task *domain.StrmTask, deps ScanDeps, useBranch bool) (bool, error) {
+	if useBranch || !deps.Settings.Tool115TreeEnabled || !task.Recursive {
 		return false, nil
 	}
 	if deps.Files == nil || deps.DirCache == nil {
-		return false, nil
-	}
-	if runMode == domain.StrmRunModeBranch {
-		return false, nil
-	}
-	if task.BranchCheckEnabled && runMode != domain.StrmRunModeFull {
 		return false, nil
 	}
 	return deps.Files.SupportsFullList(ctx, task.AccountID)
@@ -87,7 +81,7 @@ func scanEnhancedTask(
 			"task_id", task.ID, "task_name", task.Name, "account_id", task.AccountID, "parent_id", task.ParentID)
 	}
 	if len(unresolved) == 0 && protectReason == "" {
-		if derr := pruneDirCache(ctx, deps, task, entries); derr != nil {
+		if derr := pruneDirCache(ctx, deps, task, dirDetails); derr != nil {
 			log.Warn("STRM 目录缓存清理失败", "account_id", task.AccountID, "err", derr.Error())
 		}
 	} else if len(unresolved) > 0 {
@@ -113,7 +107,7 @@ func scanEnhancedTask(
 		}
 	}
 
-	harvest := newScanHarvest()
+	harvest := newScanHarvest(rules.syncMetadata)
 	state := harvest.state
 	state.cleanupBlockedReason = protectReason
 	state.cleanupScopes = []cleanupScope{{recursive: true}}
@@ -149,8 +143,10 @@ func scanEnhancedTask(
 		classified := rules.classify(e.FileID, e.Name, e.Size, relDirs)
 		if classified.hasMedia {
 			harvest.candidates = append(harvest.candidates, classified.media)
-			harvest.dirHasMedia[dirKey(relDirs)] = true
-			markSubtreeMedia(harvest.subtreeHasMedia, relDirs)
+			if rules.syncMetadata {
+				harvest.dirHasMedia[dirKey(relDirs)] = true
+				markSubtreeMedia(harvest.subtreeHasMedia, relDirs)
+			}
 			continue
 		}
 		if classified.hasMetadata {
@@ -175,8 +171,8 @@ func matchesDirKeywordRules(dirs, rules []string) bool {
 }
 
 // pruneDirCache 清理任务内失效的目录映射。
-func pruneDirCache(ctx context.Context, deps ScanDeps, task *domain.StrmTask, entries []driver.FullListEntry) error {
-	if deps.DirCache == nil || len(entries) == 0 {
+func pruneDirCache(ctx context.Context, deps ScanDeps, task *domain.StrmTask, seen map[string]unresolvedEnhancedDir) error {
+	if deps.DirCache == nil || len(seen) == 0 {
 		return nil
 	}
 	prefix := strings.Trim(strings.ReplaceAll(strings.TrimSpace(task.Path), "\\", "/"), "/")
@@ -187,17 +183,8 @@ func pruneDirCache(ctx context.Context, deps ScanDeps, task *domain.StrmTask, en
 	if err != nil {
 		return err
 	}
-	if len(existing) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(entries))
-	for _, e := range entries {
-		if pid := strings.TrimSpace(e.ParentID); pid != "" {
-			seen[pid] = struct{}{}
-		}
-	}
 	// 清单覆盖不足一半时保留旧映射。
-	if len(seen) > 0 && len(seen)*2 < len(existing) {
+	if len(seen)*2 < len(existing) {
 		return nil
 	}
 	var stale []string

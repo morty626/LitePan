@@ -16,7 +16,8 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const indexSchemaVersion = "2"
+// 旧索引按作品根过滤，升级后需按排除目录重建作品和集数。
+const indexSchemaVersion = "3"
 
 // TaskIndexPath 返回任务刮削索引库路径：data/strmscrape/{task_id}.sqlite
 func TaskIndexPath(dataDir string, taskID int64) string {
@@ -75,6 +76,12 @@ CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS scrape_artifacts (
+  work_key TEXT NOT NULL,
+  path TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  PRIMARY KEY(work_key, path)
+);
 CREATE TABLE IF NOT EXISTS items (
   id TEXT PRIMARY KEY,
   rel_dir TEXT NOT NULL DEFAULT '',
@@ -129,7 +136,6 @@ func itemPosterRel(root string, g workGroup, mediaType string) string {
 }
 
 func posterURLFromRel(taskID int64, rel string) string {
-	rel = strings.TrimSpace(rel)
 	if rel == "" {
 		return ""
 	}
@@ -175,11 +181,10 @@ func (s *Service) rebuildIndexLocked(ctx context.Context, strmTaskID int64) erro
 	if !st.IsDir() {
 		return domain.Errorf(domain.CodeValidation, "STRM 输出目录无效：%s", root)
 	}
-	works, err := scanWorks(root)
+	works, err := s.GetScope(strmTaskID).scanWorks(root)
 	if err != nil {
 		return err
 	}
-	works = filterWorksByScope(works, s.GetScope(strmTaskID).ExcludedDirs)
 	items := make([]Item, 0, len(works))
 	rels := make([]string, 0, len(works))
 	for _, g := range works {
@@ -371,13 +376,20 @@ func readIndexStats(db *sql.DB) (ItemListStats, error) {
 	err := db.QueryRow(`
 SELECT
   COUNT(*),
-  SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END),
-  SUM(CASE WHEN status = 'miss' THEN 1 ELSE 0 END),
-  SUM(CASE WHEN status = 'doubt' THEN 1 ELSE 0 END)
+  COUNT(CASE WHEN status = 'ok' THEN 1 END),
+  COUNT(CASE WHEN status = 'miss' THEN 1 END),
+  COUNT(CASE WHEN status = 'doubt' THEN 1 END)
 FROM items
 `).Scan(&stats.Total, &stats.OK, &stats.Miss, &stats.Doubt)
 	return stats, err
 }
+
+const selectIndexItems = `
+SELECT id, rel_dir, strm_name, title, year, media_type, status,
+       has_nfo, has_poster, has_pending, manual_done, tmdb_id, poster_rel, folder_name,
+       file_count, ep_local, ep_tmdb, ep_scraped, tv_state, added_at
+FROM items
+`
 
 func (s *Service) listIndexItems(strmTaskID int64, query ItemListQuery) (ItemListResult, error) {
 	db, err := openTaskIndexDB(s.indexPath(strmTaskID))
@@ -399,12 +411,7 @@ func (s *Service) listIndexItems(strmTaskID int64, query ItemListQuery) (ItemLis
 	if err := db.QueryRow(countSQL, whereArgs...).Scan(&total); err != nil {
 		return ItemListResult{}, err
 	}
-	querySQL := `
-SELECT id, rel_dir, strm_name, title, year, media_type, status,
-       has_nfo, has_poster, has_pending, manual_done, tmdb_id, poster_rel, folder_name,
-       file_count, ep_local, ep_tmdb, ep_scraped, tv_state, added_at
-FROM items
-`
+	querySQL := selectIndexItems
 	if whereSQL != "" {
 		querySQL += whereSQL + "\n"
 	}
@@ -429,6 +436,36 @@ FROM items
 	}, nil
 }
 
+func (s *Service) indexedDetailItems(ctx context.Context, taskID int64, itemID string) (string, []Item, error) {
+	_, root, err := s.resolveTask(ctx, taskID)
+	if err != nil {
+		return "", nil, err
+	}
+	var items []Item
+	err = s.withTaskIndexLock(taskID, func() error {
+		if err := s.ensureIndexLocked(ctx, taskID, root); err != nil {
+			return err
+		}
+		db, err := openTaskIndexDB(s.indexPath(taskID))
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		query, arg := "WHERE id = ?", itemID
+		if itemID == "" {
+			query, arg = "WHERE status = ? AND has_poster = 1 ORDER BY added_at DESC, title COLLATE NOCASE ASC LIMIT 3", ItemStatusOK
+		}
+		rows, err := db.QueryContext(ctx, selectIndexItems+query, arg)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		items, err = scanIndexItems(rows, taskID)
+		return err
+	})
+	return root, items, err
+}
+
 func (s *Service) ensureIndexLocked(ctx context.Context, strmTaskID int64, root string) error {
 	rootAbs := root
 	if abs, err := filepath.Abs(root); err == nil {
@@ -443,9 +480,10 @@ func (s *Service) ensureIndexLocked(ctx context.Context, strmTaskID int64, root 
 	}
 	defer db.Close()
 	if ver, ok := readIndexMeta(db, "schema"); !ok || ver != indexSchemaVersion {
-		// 任务索引是可重建缓存，不做列迁移；先关闭并删除旧库，兼容 Windows 文件锁。
-		_ = db.Close()
-		RemoveTaskIndex(s.dataDir, strmTaskID)
+		// 展示索引可重建，产物归属不能通过扫盘恢复。
+		if _, err := db.ExecContext(ctx, `DROP TABLE IF EXISTS items`); err != nil {
+			return err
+		}
 		return s.rebuildIndexLocked(ctx, strmTaskID)
 	}
 	if stored, ok := readIndexMeta(db, "root"); ok && stored != "" {

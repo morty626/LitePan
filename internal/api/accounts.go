@@ -63,7 +63,7 @@ func viewToPublicDTO(v account.View) accountDTO {
 }
 
 func publicConfigJSON(raw string) string {
-	const fallback = `{"root_folder_id":"0","status":"unknown","delete_mode":"trash"}`
+	const fallback = `{"root_folder_id":"0","status":"unknown","delete_mode":"unknown"}`
 	var in map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &in); err != nil {
 		return fallback
@@ -82,7 +82,7 @@ func publicConfigJSON(raw string) string {
 	out := map[string]string{
 		"root_folder_id": readStr("root_folder_id", "0"),
 		"status":         readStr("status", "unknown"),
-		"delete_mode":    readStr("delete_mode", "trash"),
+		"delete_mode":    readStr("delete_mode", "unknown"),
 	}
 	b, err := json.Marshal(out)
 	if err != nil {
@@ -179,11 +179,16 @@ func (h *Handler) deleteAccount(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := h.accountSvc.Delete(r.Context(), id); err != nil {
+	warnings, err := h.accountSvc.DeleteWithWarnings(r.Context(), id)
+	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeOK(w, map[string]any{"id": id})
+	data := map[string]any{"id": id}
+	if len(warnings) > 0 {
+		data["warnings"] = warnings
+	}
+	writeOK(w, data)
 }
 
 func (h *Handler) toggleAccount(w http.ResponseWriter, r *http.Request) {

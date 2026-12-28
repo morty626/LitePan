@@ -23,10 +23,9 @@ export function formatTimeWindowDisplay(input: {
   timeStart: string;
   timeEnd: string;
   scheduleMode?: ScheduleMode;
-  manualLabel?: string;
 }): string {
   if (input.scheduleMode === "manual") {
-    return input.manualLabel ?? "不再执行（仅手动 / 联动）";
+    return "不再执行（仅手动 / 联动）";
   }
   if (input.timeWindowMode === "always") return "全天";
   const [sh, sm] = input.timeStart.split(":").map(Number);

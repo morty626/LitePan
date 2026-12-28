@@ -1,21 +1,78 @@
 <template>
   <div class="cross-transfer">
-    <div class="transfer-shell">
-      <div class="transfer-topbar">
-        <div class="tb-side tb-src">
-          <span class="logo-chip s26"><img v-if="srcPan.logo" :src="srcPan.logo" :alt="srcPan.name" @error="hideImg"></span>
-          <div class="tb-title">
-            <span>{{ srcPan.name || '源网盘' }}</span>
-            <small>读取文件指纹</small>
-          </div>
-          <span class="panel-role">源</span>
+    <div v-if="routesLoading" class="route-state">
+      <BusySpinner :size="24" color="var(--primary-color)" />
+      <strong>正在加载秒传线路…</strong>
+      <span>读取服务器优先路线和浏览器兜底路线</span>
+    </div>
+
+    <div v-else-if="routesError" class="route-state">
+      <SvgIcon name="triangle-exclamation" size="24" />
+      <strong>线路加载失败</strong>
+      <span>{{ routesError }}</span>
+      <button type="button" class="route-state__btn" @click="loadRoutes">重试</button>
+    </div>
+
+    <div v-else-if="!routes.length" class="route-state">
+      <SvgIcon name="filter-circle-xmark" size="24" />
+      <strong>暂无可用秒传线路</strong>
+      <span>请先在存储管理中添加可用网盘账号，再刷新线路</span>
+      <button type="button" class="route-state__btn" @click="loadRoutes">刷新线路</button>
+    </div>
+
+    <div v-else-if="!hasRoute" class="route-onboarding">
+      <div class="mx-shell mx-shell--inline mx-shell--light">
+        <div class="mx-bar">
+          <div class="mx-title">秒传星图</div>
+          <div class="mx-status">{{ statusText }}</div>
         </div>
+        <div class="mx-scroll">
+          <CrossDriveTopologyView
+            :routes="routes"
+            :selected-id="mxSelected ? mxSelected.route.id : null"
+            :selected-dir="selectedView ? { from: selectedView.from.driver, to: selectedView.to.driver } : null"
+            theme="light"
+            @select="onMatrixPatchSelect"
+            @reselect="mxSelected = null"
+          />
+        </div>
+        <div class="mx-foot">
+          <button type="button" class="mx-btn go" :disabled="!mxSelected" @click="applyMatrixSelection">
+            使用此线路
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div v-else class="transfer-shell">
+      <div class="transfer-topbar">
+        <button
+          type="button"
+          class="tb-side tb-src"
+          title="更改源盘目录"
+          :aria-label="`更改源盘目录，${srcHeaderName}`"
+          :disabled="!!running"
+          @click="openPicker('src')"
+        >
+          <span class="logo-chip s26"><img v-if="srcPan.logo" :src="srcPan.logo" :alt="srcPan.name" @error="hideImg"></span>
+          <div class="tb-main">
+            <div class="tb-name-row">
+              <strong class="tb-name" :title="srcHeaderName">{{ srcHeaderName }}</strong>
+              <span class="panel-role">源盘</span>
+            </div>
+            <div class="tb-meta">
+              <span class="tb-path" :title="srcPathTitle">{{ srcPathLabel }}</span>
+              <span class="tb-change"><span>更改目录</span><SvgIcon name="chevron-right" size="10" /></span>
+            </div>
+          </div>
+        </button>
         <div class="tb-mid">
           <button
             v-if="routeBidirectional"
             type="button"
             class="tb-swap"
             title="交换源与目标"
+            :disabled="!!running"
             @click="swap"
           >
             <SvgIcon name="right-left" size="1em" />
@@ -25,25 +82,50 @@
           </span>
           <span v-if="routeBidirectional" class="tb-swap-hint">可交换</span>
         </div>
-        <div class="tb-side tb-dst">
-          <span class="panel-role dst-role">目标</span>
-          <div class="tb-title tb-title-dst">
-            <span>{{ dstPan.name || '目标网盘' }}</span>
-            <small>秒传命中后转存</small>
+        <button
+          type="button"
+          class="tb-side tb-dst"
+          title="更改落盘目录"
+          :aria-label="`更改落盘目录，${dstHeaderName}`"
+          :disabled="!!running"
+          @click="openPicker('dst')"
+        >
+          <div class="tb-main">
+            <div class="tb-name-row">
+              <span class="panel-role dst-role">落盘</span>
+              <strong class="tb-name" :title="dstHeaderName">{{ dstHeaderName }}</strong>
+            </div>
+            <div class="tb-meta">
+              <span class="tb-change"><SvgIcon name="chevron-right" size="10" /><span>更改目录</span></span>
+              <span class="tb-path" :title="dstPathLabel">{{ dstPathLabel }}</span>
+            </div>
           </div>
           <span class="logo-chip s26"><img v-if="dstPan.logo" :src="dstPan.logo" :alt="dstPan.name" @error="hideImg"></span>
-        </div>
+        </button>
       </div>
 
       <div class="transfer-body">
       <div class="panel src">
-        <div class="panel-pick">
-          <button class="combo" @click="openPicker('src')">
-            <span class="c-ic"><SvgIcon name="hdd" size="1em" /></span>
-            <span class="c-text" :class="{ placeholder: !src }" :title="srcPickerTitle">{{ srcPickerText }}</span>
-            <span class="c-caret"><SvgIcon name="chevron-down" size="1em" /></span>
-          </button>
-        </div>
+        <button
+          type="button"
+          class="tb-side tb-src mobile-endpoint"
+          title="更改源盘目录"
+          :aria-label="`更改源盘目录，${srcHeaderName}`"
+          :disabled="!!running"
+          @click="openPicker('src')"
+        >
+          <span class="logo-chip s26"><img v-if="srcPan.logo" :src="srcPan.logo" :alt="srcPan.name" @error="hideImg"></span>
+          <div class="tb-main">
+            <div class="tb-name-row">
+              <strong class="tb-name" :title="srcHeaderName">{{ srcHeaderName }}</strong>
+              <span class="panel-role">源盘</span>
+            </div>
+            <div class="tb-meta">
+              <span class="tb-path" :title="srcPathTitle">{{ srcPathLabel }}</span>
+              <span class="tb-change"><span>更改目录</span><SvgIcon name="chevron-right" size="10" /></span>
+            </div>
+          </div>
+        </button>
         <div class="tree tree-host" ref="srcTreeRef">
           <div v-if="scanSummary && !phaseStatus" class="tree-scan-banner" :class="{ warn: scanSummary.warn }">
             <SvgIcon :name="scanSummary.warn ? 'triangle-exclamation' : 'circle-check'" size="1em" />
@@ -62,21 +144,43 @@
         </div>
       </div>
 
-      <div class="panel dst">
-        <div class="panel-pick">
-          <button class="combo" @click="openPicker('dst')">
-            <span class="c-ic"><SvgIcon name="hdd" size="1em" /></span>
-            <span class="c-text" :class="{ placeholder: !dst }">{{ dst ? (dst.accName + ' · ' + dst.path) : '选择账号 · 目录' }}</span>
-            <span class="c-caret"><SvgIcon name="chevron-down" size="1em" /></span>
+      <div class="mobile-swap-row">
+        <template v-if="routeBidirectional">
+          <button type="button" class="tb-swap" title="交换源与目标" :disabled="!!running" @click="swap">
+            <SvgIcon name="right-left" size="1em" />
           </button>
-        </div>
+          <span class="tb-swap-hint">可交换</span>
+        </template>
+        <span v-else class="tb-flow" title="单向线路，不可交换"><SvgIcon name="arrow-right-long" size="1em" /></span>
+      </div>
+
+      <div class="panel dst">
+        <button
+          type="button"
+          class="tb-side tb-dst mobile-endpoint"
+          title="更改落盘目录"
+          :aria-label="`更改落盘目录，${dstHeaderName}`"
+          :disabled="!!running"
+          @click="openPicker('dst')"
+        >
+          <div class="tb-main">
+            <div class="tb-name-row">
+              <span class="panel-role dst-role">落盘</span>
+              <strong class="tb-name" :title="dstHeaderName">{{ dstHeaderName }}</strong>
+            </div>
+            <div class="tb-meta">
+              <span class="tb-change"><SvgIcon name="chevron-right" size="10" /><span>更改目录</span></span>
+              <span class="tb-path" :title="dstPathLabel">{{ dstPathLabel }}</span>
+            </div>
+          </div>
+          <span class="logo-chip s26"><img v-if="dstPan.logo" :src="dstPan.logo" :alt="dstPan.name" @error="hideImg"></span>
+        </button>
         <div class="tree">
           <div v-if="!dstTree || !dstTree.length" class="tree-empty">秒传完成后显示已转存文件</div>
           <CrossTransferTree v-else :nodes="dstTree" mode="dst" :depth="0" />
         </div>
       </div>
       </div>
-    </div>
 
     <div class="ct-footer">
       <div class="ct-footer-bar">
@@ -98,7 +202,7 @@
 
         <div class="ct-footer-center">
           <div v-if="showProgressBar" class="ft-center-progress">
-            <p v-if="running === 'probe'" class="ft-prog-hint">正在检测目标盘；支持预判时不会实际转存</p>
+            <p v-if="running === 'probe'" class="ft-prog-hint">正在检测落盘；支持预判时不会实际转存</p>
             <div class="ft-prog-row">
               <div class="ft-track"><i :style="{ width: barWidth + '%' }"></i></div>
               <span class="ft-pct">{{ barWidth }}%</span>
@@ -156,9 +260,8 @@
                         type="button"
                         class="ct-settings-opt"
                         :class="{ active: effectiveConflict === 'skip' }"
-                        :disabled="targetSkipUnsupported"
-                        :title="targetSkipUnsupported ? `${dstName}不支持跳过` : '目标已有同名文件时不再传输'"
-                        @click="targetSkipUnsupported ? null : (conflict = 'skip')"
+                        title="目标已有同名文件时不再传输"
+                        @click="conflict = 'skip'"
                       >跳过</button>
                       <button
                         type="button"
@@ -186,12 +289,6 @@
                     <p v-else-if="effectiveConflict === 'overwrite'" class="ct-settings-fallback-hint">
                       同名文件直接覆盖。
                     </p>
-                    <p v-else-if="targetOverwriteUnsupported" class="ct-settings-fallback-hint">
-                      {{ dstName }}不支持覆盖，同名文件将自动重命名。
-                    </p>
-                    <p v-else-if="targetRenameUnsupported" class="ct-settings-fallback-hint">
-                      {{ dstName }}不支持自动重命名，同名文件将被覆盖。
-                    </p>
                   </div>
                   <div class="ct-settings-block">
                     <div class="ct-settings-label">兜底传输</div>
@@ -217,26 +314,29 @@
               </div>
             </Teleport>
           </div>
-          <button
-            class="ct-btn"
-            :class="running === 'probe' ? 'ct-btn-danger' : 'ct-btn-primary'"
-            :disabled="running === 'probe' ? false : !canProbe"
-            @click="running === 'probe' ? stopRun() : probe()"
-          >
-            <SvgIcon :name="running === 'probe' ? 'stop' : 'magnifying-glass'" size="1em" />
-            {{ running === 'probe' ? '停止试探' : '试探秒传' }}
-          </button>
-          <button
-            class="ct-btn"
-            :class="running === 'exec' ? 'ct-btn-danger' : 'ct-btn-go'"
-            :disabled="running === 'exec' ? false : !canStart"
-            @click="running === 'exec' ? stopRun() : start()"
-          >
-            <SvgIcon :name="running === 'exec' ? 'stop' : 'bolt'" size="1em" />
-            {{ running === 'exec' ? '停止' : '开始传输' }}
-          </button>
+          <div class="ct-action-group">
+            <button
+              class="ct-btn ct-action-probe"
+              :class="{ 'ct-btn-danger': running === 'probe' }"
+              :disabled="running === 'probe' ? false : !canProbe"
+              @click="running === 'probe' ? stopRun() : probe()"
+            >
+              <SvgIcon :name="running === 'probe' ? 'stop' : 'magnifying-glass'" size="1em" />
+              {{ running === 'probe' ? '停止试探' : '试探秒传' }}
+            </button>
+            <button
+              class="ct-btn ct-action-transfer"
+              :class="{ 'ct-btn-danger': running === 'exec' }"
+              :disabled="running === 'exec' ? false : !canStart"
+              @click="running === 'exec' ? stopRun() : start()"
+            >
+              <SvgIcon :name="running === 'exec' ? 'stop' : 'bolt'" size="1em" />
+              {{ running === 'exec' ? '停止' : '开始传输' }}
+            </button>
+          </div>
         </div>
       </div>
+    </div>
     </div>
 
     <FolderPickerModal
@@ -248,14 +348,13 @@
       :multi-select="pickerMode === 'src'"
       :initial-location-mode="pickerMode === 'src' ? 'root' : 'preserve'"
       :selection-restore-mode="pickerMode === 'src' ? 'reset' : 'preserve'"
-      :title="pickerMode === 'src' ? '选择源目录' : '选择目标目录'"
+      :title="pickerMode === 'src' ? '选择源目录' : '选择落盘目录'"
       :confirm-text="pickerMode === 'src' ? '确认选择' : '选择当前目录'"
       show-refresh
       @close="pickerOpen = false"
       @resolve="onPickerResolve"
     />
 
-    <!-- 线路矩阵弹层：AppModal bare，头部单行 = 标题 + 筛选 + 搜索（对齐 demo） -->
     <AppModal :open="matrixOpen" bare @close="matrixOpen = false">
       <div class="mx-shell">
         <div class="mx-bar">
@@ -264,13 +363,7 @@
           <button type="button" class="mx-x" title="关闭" aria-label="关闭" @click="matrixOpen = false"><SvgIcon name="xmark" :size="14" /></button>
         </div>
         <div class="mx-scroll">
-          <div v-if="!routes.length" class="mx-empty">
-            <SvgIcon name="filter-circle-xmark" size="1em" />
-            <p>没有匹配的线路</p>
-            <small>当前暂无可用的秒传组合</small>
-          </div>
           <CrossDriveTopologyView
-            v-else
             :routes="routes"
             :selected-id="mxSelected ? mxSelected.route.id : null"
             :selected-dir="selectedView ? { from: selectedView.from.driver, to: selectedView.to.driver } : null"
@@ -289,7 +382,7 @@
   </div>
 </template>
 
-<script setup>
+<script setup lang="ts">
 import {
   ref,
   reactive,
@@ -310,62 +403,228 @@ import FolderPickerModal from "@/components/file/FolderPickerModal.vue";
 import { accountsApi } from "@/api/accounts";
 import {
   executeCrossTransferStream,
+  getCrossTransferLastRoute,
   listCrossTransferRoutes,
   probeCrossTransferStream,
+  saveCrossTransferLastRoute,
   scanCrossTransferSourceStream,
 } from "@/api/crossTransfer";
 import { useConfirm } from "@/composables/useConfirm";
 import { toast } from "@/composables/useToast";
 import SvgIcon from "@/components/icons/SvgIcon.vue";
+import type { CSSProperties } from "vue";
+import type {
+  CrossTransferPanMeta,
+  CrossTransferRoute,
+  CrossTransferRouteDirection,
+} from "@/api/crossTransfer";
+import type { Account } from "@/api/types";
+import type { CrossTransferTreeNode } from "@/types/crossTransfer";
+import type { ToastKind } from "@/composables/useToast";
+import type { FolderSelection } from "@/utils/folderSelection";
 
 const { confirm, showConfirm } = useConfirm();
+
+type PickerMode = "src" | "dst";
+type ConflictPolicy = "skip" | "rename" | "overwrite";
+type FallbackPolicy = "on" | "off";
+type TransferMode = "rapid" | "relay" | "skip" | "error";
+
+interface TransferSourceRoot {
+  parentId: string;
+  path: string;
+  ancestorIds: string[];
+}
+
+interface SourceSelection {
+  accId: number;
+  accName: string;
+  sources: TransferSourceRoot[];
+}
+
+interface DestinationSelection {
+  accId: number;
+  accName: string;
+  parentId: string;
+  path: string;
+}
+
+interface PickerResolvePayload {
+  accountId: number;
+  accountName: string;
+  parentId: string;
+  path: string;
+  dirs?: string[];
+  selections?: FolderSelection[];
+}
+
+interface ProbeFile {
+  source_file_id: string;
+  rel_path: string;
+  rel_dir: string;
+  name: string;
+  size: number;
+  hash: string;
+  eligible: boolean;
+}
+
+interface ScanResult {
+  tree: CrossTransferTreeNode[];
+  total: number;
+  directories: number;
+  shallow_dirs: number;
+  truncated: boolean;
+  truncated_reason?: string;
+  files: ProbeFile[];
+}
+
+interface ScanSummary {
+  text: string;
+  warn: boolean;
+}
+
+interface StreamErrorEvent {
+  event: "error";
+  message: string;
+}
+
+interface ScanStartEvent {
+  event: "start";
+  max_files: number;
+}
+
+interface ScanProgressEvent {
+  event: "progress";
+  directories: number;
+  files: number;
+  current: string;
+}
+
+interface ScanEndEvent {
+  event: "end";
+  directories: number;
+  files: number;
+  truncated: boolean;
+  result: ScanResult;
+}
+
+type ScanStreamEvent = ScanStartEvent | ScanProgressEvent | ScanEndEvent | StreamErrorEvent;
+
+interface ProbeStartEvent {
+  event: "start";
+  total: number;
+}
+
+interface ProbeHashingEvent {
+  event: "hashing";
+  rel_path: string;
+  name: string;
+}
+
+interface ProbeItemEvent {
+  event: "item";
+  rel_path: string;
+  reuse: boolean;
+  hash: string;
+  error: string;
+}
+
+interface ProbeEndEvent {
+  event: "end";
+  ok: number;
+  no: number;
+}
+
+type ProbeStreamEvent = ProbeStartEvent | ProbeHashingEvent | ProbeItemEvent | ProbeEndEvent | StreamErrorEvent;
+
+interface TransferResult {
+  rel_path: string;
+  name: string;
+  success: boolean;
+  mode: TransferMode;
+  file_id: string;
+  error: string;
+}
+
+interface ExecuteItemEvent extends TransferResult {
+  event: "item";
+}
+
+interface ExecuteStartEvent {
+  event: "start";
+  total: number;
+}
+
+interface ExecuteEndEvent {
+  event: "end";
+  done: number;
+  total: number;
+  rapid_done: number;
+  relay_queued: number;
+  results?: TransferResult[];
+}
+
+type ExecuteStreamEvent = ExecuteStartEvent | ExecuteItemEvent | ExecuteEndEvent | StreamErrorEvent;
+
+interface MatrixRoute {
+  id: string;
+  from: Pick<CrossTransferPanMeta, "driver" | "name" | "logo" | "color">;
+  to: Pick<CrossTransferPanMeta, "driver" | "name" | "logo" | "color">;
+  method: string;
+  method_label: string;
+  bidirectional: boolean;
+}
 
 const SOFT_FOLDER_LIMIT = 10
 const router = useRouter()
 
 const CT_SETTINGS_STORAGE_KEY = 'litepan:cross-transfer:settings'
+const CT_LAST_ROUTE_STORAGE_KEY = 'litepan:cross-transfer:last-route'
 const CT_PROBE_NOTICE_KEY = 'litepan:cross-transfer:probe-notice-dismissed'
 const FOOTER_TIP_INTERVAL_MS = 6000
-const footerScrollTips = [
+const footerScrollTips: { text: string; action?: string }[] = [
   { text: '支持预判的网盘只查询命中；其余网盘通过临时目录试传。点击查看说明。', action: 'probe-notice' },
   { text: '建议每次只选一部影片、一季或少量文件夹，子目录多请分批传输。' },
   { text: '大部分网盘接口不返回sha1或其他哈希值，暂时无法匹配秒传方案。' },
 ]
 
-const routes = ref([])
+const routes = ref<CrossTransferRoute[]>([])
+const routesLoading = ref(true)
+const routesError = ref("")
 const activeId = ref('')
 const swapped = ref(false)
+let pendingRouteSave: Promise<void> = Promise.resolve()
 
-const src = ref(null)
-const dst = ref(null)
-const srcTree = ref(null)
-const dstTree = ref(null)
-const probeFiles = ref([])
+const src = ref<SourceSelection | null>(null)
+const dst = ref<DestinationSelection | null>(null)
+const srcTree = ref<CrossTransferTreeNode[] | null>(null)
+const dstTree = ref<CrossTransferTreeNode[] | null>(null)
+const probeFiles = ref<ProbeFile[]>([])
 
-const conflict = ref('skip')
-const fallback = ref('off')
+const conflict = ref<ConflictPolicy>('skip')
+const fallback = ref<FallbackPolicy>('off')
 const settingsOpen = ref(false)
-const settingsMenuRef = ref(null)
-const settingsTriggerRef = ref(null)
-const settingsDropdownRef = ref(null)
-const settingsDropdownStyle = ref({})
+const settingsMenuRef = ref<HTMLDivElement | null>(null)
+const settingsTriggerRef = ref<HTMLButtonElement | null>(null)
+const settingsDropdownRef = ref<HTMLDivElement | null>(null)
+const settingsDropdownStyle = ref<CSSProperties>({})
 const SETTINGS_DROPDOWN_WIDTH = 304
 const footerTipIndex = ref(0)
-let footerTipTimer = null
+let footerTipTimer: ReturnType<typeof setInterval> | null = null
 let uiActive = false
-const running = ref('')
-const abortCtrl = ref(null)
+const running = ref<'' | 'probe' | 'exec'>('')
+const abortCtrl = ref<AbortController | null>(null)
 const barWidth = ref(0)
 const metrics = reactive({ total: 0, ok: 0, no: 0, done: 0 })
-const relayNotice = ref(null)
+const relayNotice = ref<{ relayQueued: number } | null>(null)
 const phaseStatus = ref('')
-const scanSummary = ref(null)
+const scanSummary = ref<ScanSummary | null>(null)
 const scanLimitReason = ref('')
 
 const pickerOpen = ref(false)
-const pickerMode = ref('src')
-const pickerAccounts = ref([])
-const pickerInitialAccountId = ref(null)
+const pickerMode = ref<PickerMode>('src')
+const pickerAccounts = ref<Account[]>([])
+const pickerInitialAccountId = ref<number | null>(null)
 const pickerInitialPath = ref('')
 
 const relayTasksHref = computed(() => (
@@ -376,47 +635,39 @@ const showProgressBar = computed(() => Boolean(running.value))
 const showFooterScrollTips = computed(() => !showProgressBar.value && !relayNotice.value)
 const currentFooterTip = computed(() => footerScrollTips[footerTipIndex.value] || footerScrollTips[0])
 const isScanPhase = computed(() => phaseStatus.value.includes('扫描'))
-const isBaiduMd5Route = computed(() => curRoute.value?.method === 'md5' && srcDriver.value === 'baidu_open')
+const isBaiduMd5Route = computed(() => curRoute.value?.method === 'md5' && srcPan.value.driver === 'baidu_open')
 const sourceRoots = computed(() => Array.isArray(src.value?.sources) ? src.value.sources : [])
-const srcPickerText = computed(() => {
-  if (!src.value) return '选择账号 · 目录'
-  if (sourceRoots.value.length === 1) return `${src.value.accName} · ${sourceRoots.value[0].path}`
-  return `${src.value.accName} · 已选 ${sourceRoots.value.length} 个目录`
+const srcPathLabel = computed(() => {
+  if (!src.value) return '选择源盘账号 · 目录'
+  if (sourceRoots.value.length === 1) return sourceRoots.value[0].path || '/'
+  return `已选 ${sourceRoots.value.length} 个目录`
 })
-const srcPickerTitle = computed(() => (
-  src.value ? sourceRoots.value.map(item => item.path).join('\n') : ''
+const srcPathTitle = computed(() => (
+  src.value ? sourceRoots.value.map(item => item.path).join('\n') : '选择源盘账号 · 目录'
 ))
+const dstPathLabel = computed(() => dst.value?.path || '选择落盘账号 · 目录')
 
-const accounts = ref([])
-const srcTreeRef = ref(null)
+const accounts = ref<Account[]>([])
+const srcTreeRef = ref<HTMLDivElement | null>(null)
 
 const curRoute = computed(() => routes.value.find(r => r.id === activeId.value) || null)
+const hasRoute = computed(() => Boolean(curRoute.value))
+const routeBusy = computed(() => Boolean(running.value))
 const routeBidirectional = computed(() => !!curRoute.value?.bidirectional)
-const srcDriver = computed(() => {
-  if (!curRoute.value) return ''
-  return swapped.value ? curRoute.value.to.driver : curRoute.value.from.driver
-})
-const dstDriver = computed(() => {
-  if (!curRoute.value) return ''
-  return swapped.value ? curRoute.value.from.driver : curRoute.value.to.driver
-})
-const srcPan = computed(() => panOf(srcDriver.value))
-const dstPan = computed(() => panOf(dstDriver.value))
+const EMPTY_PAN: CrossTransferPanMeta = { driver: "", name: "", logo: "", color: "", conflict_policies: [] }
+const srcPan = computed(() => (swapped.value ? curRoute.value?.to : curRoute.value?.from) ?? EMPTY_PAN)
+const dstPan = computed(() => (swapped.value ? curRoute.value?.from : curRoute.value?.to) ?? EMPTY_PAN)
+const srcHeaderName = computed(() => src.value?.accName || srcPan.value.name || '源网盘')
+const dstHeaderName = computed(() => dst.value?.accName || dstPan.value.name || '目标盘')
 
-const dstMeta = computed(() => {
-  if (!curRoute.value) return null
-  return swapped.value ? curRoute.value.from : curRoute.value.to
-})
-const dstName = computed(() => dstMeta.value?.name || '目标盘')
+const dstName = computed(() => dstPan.value.name || '落盘')
 const dstConflictPolicies = computed(() => {
-  const p = dstMeta.value?.conflict_policies
+  const p = dstPan.value.conflict_policies
   return Array.isArray(p) && p.length ? p : ['skip', 'rename', 'overwrite']
 })
-const targetSkipUnsupported = computed(() => !dstConflictPolicies.value.includes('skip'))
 const targetOverwriteUnsupported = computed(() => !dstConflictPolicies.value.includes('overwrite'))
 const targetRenameUnsupported = computed(() => !dstConflictPolicies.value.includes('rename'))
 const effectiveConflict = computed(() => {
-  if (conflict.value === 'skip' && targetSkipUnsupported.value) return 'rename'
   if (conflict.value === 'overwrite' && targetOverwriteUnsupported.value) return 'rename'
   if (conflict.value === 'rename' && targetRenameUnsupported.value) return 'overwrite'
   return conflict.value
@@ -425,19 +676,23 @@ const effectiveConflict = computed(() => {
 const canProbe = computed(() => !!src.value && !!dst.value && !running.value)
 const canStart = computed(() => !!src.value && !!dst.value && !!curRoute.value && !running.value)
 
-function panOf(driver) {
-  const r = curRoute.value
-  if (!r) return {}
-  if (r.from.driver === driver) return r.from
-  if (r.to.driver === driver) return r.to
-  return {}
-}
-function accountsFor(driver) {
+function accountsFor(driver: string): Account[] {
   return accounts.value.filter(a => a.driver_type === driver && a.is_active !== false)
 }
 
-const hideImg = (e) => { e.target.style.display = 'none' }
-const notify = (type, msg) => { toast[type](msg) }
+const hideImg = (e: Event) => {
+  if (e.target instanceof HTMLElement) e.target.style.display = 'none'
+}
+const notify = (type: ToastKind, msg: string) => { toast[type](msg) }
+const errorName = (e: unknown): string => (
+  typeof e === "object" && e !== null && "name" in e && typeof e.name === "string" ? e.name : ""
+)
+const errorMessage = (e: unknown): string => (
+  typeof e === "object" && e !== null && "message" in e && typeof e.message === "string"
+    ? (e.message || String(e))
+    : String(e)
+)
+const isAbortError = (e: unknown): boolean => errorName(e) === "AbortError"
 
 function clearRelayNotice() {
   relayNotice.value = null
@@ -456,7 +711,7 @@ function clearSourceSelection() {
   metrics.done = 0
 }
 
-function buildScanSummary(scan) {
+function buildScanSummary(scan: ScanResult | null | undefined): ScanSummary | null {
   const files = scan?.total || 0
   const folders = scan?.shallow_dirs || 0
   if (files <= 0) return null
@@ -473,10 +728,8 @@ function buildScanSummary(scan) {
   return { text, warn }
 }
 
-function ensureCompleteScan(scan = null) {
-  const reason = scan?.truncated
-    ? (scan.truncated_reason || '扫描结果不完整')
-    : scanLimitReason.value
+function ensureCompleteScan(): boolean {
+  const reason = scanLimitReason.value
   if (!reason) return true
   notify('error', `${reason}，已禁止继续试探或传输，请选择更小的源目录`)
   return false
@@ -546,7 +799,7 @@ function stopFooterTipTimer() {
   footerTipTimer = null
 }
 
-async function confirmLargeBatch(scan) {
+async function confirmLargeBatch(scan: ScanResult): Promise<boolean> {
   const files = scan?.total || 0
   const folders = scan?.shallow_dirs || 0
   if (folders <= SOFT_FOLDER_LIMIT) return true
@@ -564,48 +817,17 @@ async function confirmLargeBatch(scan) {
   }
 }
 
-function collectTreeFilePaths(nodes) {
-  const paths = []
-  const walk = (list) => {
-    for (const n of list || []) {
-      if (n.type === 'dir') walk(n.children)
-      else if (n.rel_path) paths.push(n.rel_path)
-    }
-  }
-  walk(nodes)
-  return paths
-}
-
-function orderFilesByTree(fileList) {
-  const fileMap = {}
-  fileList.forEach(f => { fileMap[f.rel_path] = f })
-  const fileSet = new Set(fileList.map(f => f.rel_path))
-  const orderedPaths = collectTreeFilePaths(srcTree.value).filter(p => fileSet.has(p))
-  const seen = new Set(orderedPaths)
-  for (const f of fileList) {
-    if (!seen.has(f.rel_path)) orderedPaths.push(f.rel_path)
-  }
-  return orderedPaths.map(p => fileMap[p]).filter(Boolean)
-}
-
-function createFileRunContext(fileList) {
-  const nodeMap = {}
-  const walk = (nodes) => {
+function createFileRunContext(fileList: ProbeFile[]) {
+  const nodeMap: Record<string, CrossTransferTreeNode> = {}
+  const walk = (nodes: CrossTransferTreeNode[] | null | undefined) => {
     for (const n of nodes || []) {
       if (n.type === 'dir') walk(n.children)
-      else nodeMap[n.rel_path] = n
+      else if (n.rel_path) nodeMap[n.rel_path] = n
     }
   }
   walk(srcTree.value)
-  const fileMap = {}
-  fileList.forEach(f => { fileMap[f.rel_path] = f })
-  const fileSet = new Set(fileList.map(f => f.rel_path))
-  const orderedPaths = collectTreeFilePaths(srcTree.value).filter(p => fileSet.has(p))
-  const seen = new Set(orderedPaths)
-  for (const f of fileList) {
-    if (!seen.has(f.rel_path)) orderedPaths.push(f.rel_path)
-  }
-  const setNodeRun = (relPath, run) => {
+  const orderedPaths = fileList.map(f => f.rel_path)
+  const setNodeRun = (relPath: string, run: boolean) => {
     const node = nodeMap[relPath]
     if (!node) return
     if (run) node.state = 'run'
@@ -614,7 +836,7 @@ function createFileRunContext(fileList) {
   const clearAllRun = () => {
     for (const p of orderedPaths) setNodeRun(p, false)
   }
-  const scrollToFile = (relPath) => {
+  const scrollToFile = (relPath: string) => {
     nextTick(() => {
       const root = srcTreeRef.value
       if (!root || !relPath) return
@@ -622,11 +844,11 @@ function createFileRunContext(fileList) {
       if (el) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
     })
   }
-  return { nodeMap, fileMap, orderedPaths, setNodeRun, clearAllRun, scrollToFile }
+  return { nodeMap, orderedPaths, setNodeRun, clearAllRun, scrollToFile }
 }
 
 const matrixOpen = ref(false)
-const mxSelected = ref(null)
+const mxSelected = ref<{ route: MatrixRoute; reversed: boolean } | null>(null)
 const statusText = computed(() => {
   if (!selectedView.value) return "请选择线路";
   return `已选：${selectedView.value.from.name} → ${selectedView.value.to.name}（${selectedView.value.method_label}）`;
@@ -640,27 +862,29 @@ const selectedView = computed(() => {
     : { from: r.from, to: r.to, method_label: r.method_label }
 })
 function openMatrix() {
-  // 打开时不预设线路：由用户在配线架中选择
-  mxSelected.value = null
+  if (running.value || !curRoute.value) return
+  mxSelected.value = { route: curRoute.value, reversed: swapped.value }
   matrixOpen.value = true
 }
-function onMatrixPatchSelect(route, reversed) {
+function onMatrixPatchSelect(route: MatrixRoute, reversed: boolean) {
   mxSelected.value = { route, reversed: Boolean(reversed) }
 }
 function applyMatrixSelection() {
   const sel = mxSelected.value
-  if (!sel) return
-  // 直接按所选方向落位（双向线路若选的是反向，则以反向进入主界面，不做“交换”提示）
+  if (!sel || running.value) return
+  const reversed = Boolean(sel.route.bidirectional && sel.reversed)
+  if (activeId.value !== sel.route.id || swapped.value !== reversed) reset()
   activeId.value = sel.route.id
-  swapped.value = Boolean(sel.route.bidirectional && sel.reversed)
-  reset()
+  swapped.value = reversed
+  rememberCurrentRoute()
   matrixOpen.value = false
 }
-defineExpose({ openMatrix })
+defineExpose({ openMatrix, hasRoute, routeBusy })
 function swap() {
-  if (!curRoute.value || !curRoute.value.bidirectional) return
+  if (running.value || !routeBidirectional.value) return
   swapped.value = !swapped.value
   reset()
+  rememberCurrentRoute()
   notify('success', `已交换方向：${srcPan.value.name} → ${dstPan.value.name}`)
 }
 
@@ -670,27 +894,22 @@ function stopRun() {
   try { abortCtrl.value?.abort() } catch {}
 }
 
-async function openPicker(mode) {
-  if (!curRoute.value) {
-    notify("warning", "请先通过「线路选择」选择线路");
-    return;
-  }
-  const driver = mode === "src" ? srcDriver.value : dstDriver.value;
-  const panName = panOf(driver).name || driver;
+function openPicker(mode: PickerMode) {
+  const { driver, name } = mode === "src" ? srcPan.value : dstPan.value;
   const accs = accountsFor(driver);
   if (!accs.length) {
-    notify("warning", `没有可用的${panName}账号，请先到「存储管理」添加`);
+    notify("warning", `没有可用的${name || driver}账号，请先到「存储管理」添加`);
     return;
   }
   const cur = mode === "src" ? src.value : dst.value;
   pickerMode.value = mode;
   pickerAccounts.value = accs;
   pickerInitialAccountId.value = Number(cur?.accId || accs[0]?.id || 0) || null;
-  pickerInitialPath.value = mode === 'src' ? '' : (cur?.path || '');
+  pickerInitialPath.value = mode === 'src' ? '' : (dst.value?.path || '');
   pickerOpen.value = true;
 }
 
-function onPickerResolve(payload) {
+function onPickerResolve(payload: PickerResolvePayload) {
   pickerOpen.value = false;
   const mode = pickerMode.value;
   // 同驱动（自环/同盘）线路不允许源与目标是同一个账号
@@ -707,7 +926,6 @@ function onPickerResolve(payload) {
       ? payload.selections
       : [{
         id: payload.parentId,
-        name: payload.path.split('/').filter(Boolean).pop() || '根目录',
         path: payload.path,
         ancestorIds: [],
       }]
@@ -716,7 +934,6 @@ function onPickerResolve(payload) {
       accName: payload.accountName,
       sources: selected.map(item => ({
         parentId: item.id,
-        name: item.name,
         path: item.path || '/',
         ancestorIds: [...(item.ancestorIds || [])],
       })),
@@ -737,8 +954,10 @@ function onPickerResolve(payload) {
   resetMetrics();
 }
 
-async function scanSource(clearTree = true) {
+async function scanSource(clearTree = true): Promise<ScanResult | null> {
   if (!src.value || !curRoute.value) return null
+  // 重扫失败或取消时，不能让旧清单带着已清除的截断标记进入执行。
+  probeFiles.value = []
   if (clearTree) {
     srcTree.value = null
     resetMetrics()
@@ -746,7 +965,7 @@ async function scanSource(clearTree = true) {
     scanLimitReason.value = ''
   }
   phaseStatus.value = '正在扫描源目录…'
-  let scan = null
+  let scan: ScanResult | null = null
   let streamError = ''
   try {
     for await (const msg of scanCrossTransferSourceStream({
@@ -757,7 +976,7 @@ async function scanSource(clearTree = true) {
         ancestor_ids: item.ancestorIds || [],
       })),
       method: curRoute.value.method,
-    }, abortCtrl.value?.signal)) {
+    }, abortCtrl.value?.signal) as AsyncGenerator<ScanStreamEvent>) {
       if (msg.event === 'progress') {
         const directories = Number(msg.directories || 0)
         const files = Number(msg.files || 0)
@@ -772,7 +991,7 @@ async function scanSource(clearTree = true) {
     if (!scan) throw new Error('扫描未返回结果')
     decorateTree(scan.tree)
     srcTree.value = scan.tree
-    probeFiles.value = orderFilesByTree(scan.files || [])
+    probeFiles.value = scan.files || []
     scanLimitReason.value = scan.truncated ? (scan.truncated_reason || '扫描结果不完整') : ''
     metrics.total = scan.total
     if (clearTree) {
@@ -781,15 +1000,13 @@ async function scanSource(clearTree = true) {
       metrics.done = 0
     }
     scanSummary.value = buildScanSummary(scan)
-    if (scan.truncated) notify('error', `${scanLimitReason.value}，已禁止继续试探或传输`)
-    if (running.value) phaseStatus.value = ''
     return scan
   } catch (e) {
-    if (e?.name === 'AbortError') return null
-    notify('error', '扫描失败: ' + (e?.message || e))
+    if (isAbortError(e)) return null
+    notify('error', '扫描失败: ' + errorMessage(e))
     return null
   } finally {
-    if (!running.value) phaseStatus.value = ''
+    phaseStatus.value = ''
   }
 }
 
@@ -801,12 +1018,7 @@ async function probe() {
   barWidth.value = 8
 
   const scan = await scanSource(true)
-  if (!scan) {
-    running.value = ''
-    barWidth.value = 0
-    return
-  }
-  if (!ensureCompleteScan(scan)) {
+  if (!scan || !ensureCompleteScan()) {
     running.value = ''
     barWidth.value = 0
     return
@@ -818,15 +1030,15 @@ async function probe() {
     return
   }
 
-  const orderedProbeFiles = orderFilesByTree(probeFiles.value)
-  const { nodeMap, fileMap, orderedPaths, setNodeRun, clearAllRun, scrollToFile } = createFileRunContext(orderedProbeFiles)
+  const orderedProbeFiles = probeFiles.value
+  const { nodeMap, orderedPaths, setNodeRun, clearAllRun, scrollToFile } = createFileRunContext(orderedProbeFiles)
   if (orderedPaths.length) {
     setNodeRun(orderedPaths[0], true)
     scrollToFile(orderedPaths[0])
   }
 
   let processed = 0
-  const probeErrors = new Set()
+  const probeErrors = new Set<string>()
   let streamError = ''
   try {
     for await (const msg of probeCrossTransferStream({
@@ -841,7 +1053,7 @@ async function probe() {
         size: f.size,
         hash: f.hash,
       })),
-    }, abortCtrl.value?.signal)) {
+    }, abortCtrl.value?.signal) as AsyncGenerator<ProbeStreamEvent>) {
       if (msg.event === "hashing") {
         const relPath = String(msg.rel_path || "");
         if (relPath) {
@@ -852,8 +1064,9 @@ async function probe() {
         const relPath = String(msg.rel_path || "");
         const node = nodeMap[relPath];
         if (msg.hash) {
-          const f = fileMap[relPath];
-          if (f) f.hash = String(msg.hash);
+          // ProbeStream 按请求顺序逐项返回，同路径的文件不能共用一条哈希记录。
+          const file = orderedProbeFiles[processed];
+          if (file?.rel_path === relPath) file.hash = String(msg.hash);
           if (node) node.hash = String(msg.hash);
         }
         setNodeRun(relPath, false);
@@ -861,8 +1074,6 @@ async function probe() {
           node.reuse = msg.reuse;
           delete node.state;
         }
-        const f = fileMap[relPath];
-        if (f) f.reuse = msg.reuse;
         if (msg.error) probeErrors.add(String(msg.error));
         if (msg.reuse) metrics.ok++;
         else metrics.no++;
@@ -885,13 +1096,13 @@ async function probe() {
       return
     } else if (probeErrors.size) {
       const detail = Array.from(probeErrors).slice(0, 2).join('；')
-      notify('warning', `目标盘试探报错：${detail}（可秒传 ${metrics.ok}/${metrics.total}，其余可能为未命中或受目标盘限制）`)
+      notify('warning', `落盘试探报错：${detail}（可秒传 ${metrics.ok}/${metrics.total}，其余可能为未命中或受落盘限制）`)
     } else {
       notify('success', `试探完成，可秒传 ${metrics.ok}/${metrics.total}`)
     }
   } catch (e) {
-    if (e?.name === 'AbortError') notify('warning', '已停止试探')
-    else notify('error', '试探失败: ' + (e.message || e))
+    if (isAbortError(e)) notify('warning', '已停止试探')
+    else notify('error', '试探失败: ' + errorMessage(e))
   } finally {
     abortCtrl.value = null
     clearAllRun()
@@ -910,12 +1121,7 @@ async function start() {
 
   if (!probeFiles.value.length) {
     const scan = await scanSource(false)
-    if (!scan) {
-      running.value = ''
-      barWidth.value = 0
-      return
-    }
-    if (!ensureCompleteScan(scan)) {
+    if (!scan || !ensureCompleteScan()) {
       running.value = ''
       barWidth.value = 0
       return
@@ -926,14 +1132,13 @@ async function start() {
       barWidth.value = 0
       return
     }
-  }
-  if (!ensureCompleteScan()) {
+  } else if (!ensureCompleteScan()) {
     running.value = ''
     barWidth.value = 0
     return
   }
 
-  const files = orderFilesByTree(probeFiles.value)
+  const files = probeFiles.value
   if (!files.length) {
     notify('warning', '没有可处理的文件')
     running.value = ''
@@ -941,23 +1146,23 @@ async function start() {
     return
   }
 
-  const { nodeMap, fileMap, orderedPaths, setNodeRun, clearAllRun, scrollToFile } = createFileRunContext(files)
+  const { nodeMap, orderedPaths, setNodeRun, clearAllRun, scrollToFile } = createFileRunContext(files)
   if (orderedPaths.length) {
     setNodeRun(orderedPaths[0], true)
     scrollToFile(orderedPaths[0])
   }
 
-  const allResults = []
+  const allResults: TransferResult[] = []
   let processed = 0
   barWidth.value = 20
   try {
     for await (const msg of executeCrossTransferStream({
       source_account_id: src.value.accId,
       source_account_name: src.value.accName,
-      source_driver_type: srcDriver.value,
+      source_driver_type: srcPan.value.driver,
       target_account_id: dst.value.accId,
       target_account_name: dst.value.accName,
-      target_driver_type: dstDriver.value,
+      target_driver_type: dstPan.value.driver,
       target_parent_id: dst.value.parentId,
       target_display_path: dst.value.path,
       method: curRoute.value.method,
@@ -971,7 +1176,7 @@ async function start() {
       })),
       conflict: effectiveConflict.value,
       fallback: fallback.value === 'on',
-    }, abortCtrl.value?.signal)) {
+    }, abortCtrl.value?.signal) as AsyncGenerator<ExecuteStreamEvent>) {
       if (msg.event === 'start') {
         metrics.done = 0
       } else if (msg.event === 'item') {
@@ -986,7 +1191,6 @@ async function start() {
         })
         setNodeRun(relPath, false)
         const node = nodeMap[relPath]
-        const file = fileMap[relPath]
         if (node) {
           if (msg.mode === 'rapid' && msg.success) {
             node.reuse = true
@@ -1016,7 +1220,6 @@ async function start() {
           }
           delete node.state
         }
-        if (file && msg.mode === 'rapid') file.reuse = Boolean(msg.success)
         if (msg.mode === 'rapid' && msg.success) {
           metrics.done++
           applyTransferResults([msg])
@@ -1052,8 +1255,8 @@ async function start() {
       }
     }
   } catch (e) {
-    if (e?.name === 'AbortError') notify('warning', '已停止传输（已处理的文件保留，未处理的已中止）')
-    else notify('error', '传输失败: ' + (e.message || e))
+    if (isAbortError(e)) notify('warning', '已停止传输（已处理的文件保留，未处理的已中止）')
+    else notify('error', '传输失败: ' + errorMessage(e))
   } finally {
     abortCtrl.value = null
     clearAllRun()
@@ -1063,7 +1266,7 @@ async function start() {
   }
 }
 
-function decorateTree(nodes) {
+function decorateTree(nodes: CrossTransferTreeNode[] | null | undefined) {
   for (const n of nodes || []) {
     if (n.type === 'dir') {
       n.open = true
@@ -1075,12 +1278,12 @@ function decorateTree(nodes) {
     }
   }
 }
-function markRelayQueued(results) {
+function markRelayQueued(results: TransferResult[]) {
   const relayPaths = new Set(results.filter(r => r.mode === 'relay').map(r => r.rel_path))
-  const walk = (nodes) => {
+  const walk = (nodes: CrossTransferTreeNode[] | null | undefined) => {
     for (const n of nodes || []) {
       if (n.type === 'dir') walk(n.children)
-      else if (relayPaths.has(n.rel_path)) {
+      else if (n.rel_path && relayPaths.has(n.rel_path)) {
         n.reuse = false
         n.relay = true
       }
@@ -1089,29 +1292,29 @@ function markRelayQueued(results) {
   walk(srcTree.value)
 }
 
-function applyTransferResults(results) {
+function applyTransferResults(results: TransferResult[]) {
   const okPaths = new Set(results.filter(r => r.success).map(r => r.rel_path))
-  const walk = (nodes) => {
+  const walk = (nodes: CrossTransferTreeNode[] | null | undefined) => {
     for (const n of nodes || []) {
       if (n.type === 'dir') walk(n.children)
-      else if (okPaths.has(n.rel_path)) n.transferred = true
+      else if (n.rel_path && okPaths.has(n.rel_path)) n.transferred = true
     }
   }
   walk(srcTree.value)
 }
-function buildDstTree(results, files) {
+function buildDstTree(results: TransferResult[], files: ProbeFile[]) {
   const fileByPath = Object.fromEntries(files.map(f => [f.rel_path, f]))
-  const tree = []
-  const ensureDir = (segments) => {
+  const tree: CrossTransferTreeNode[] = []
+  const ensureDir = (segments: string[]): CrossTransferTreeNode[] => {
     let list = tree
-    let parent = null
+    let parent: CrossTransferTreeNode | null = null
     for (const seg of segments) {
       let node = list.find(x => x.type === 'dir' && x.name === seg)
       if (!node) { node = { id: 'd_' + seg + '_' + list.length, type: 'dir', name: seg, open: true, children: [] }; list.push(node) }
       parent = node
-      list = node.children
+      list = node.children!
     }
-    return parent ? parent.children : tree
+    return parent ? parent.children! : tree
   }
   results.filter(r => r.success).forEach((r, idx) => {
     const f = fileByPath[r.rel_path] || {}
@@ -1138,19 +1341,68 @@ function reset() {
   resetMetrics()
 }
 
-function normalizeRouteDirection(route) {
+function normalizeRouteDirection(route: CrossTransferRoute): CrossTransferRoute {
   if (!route?.bidirectional || route.from?.driver !== '123_open') return route
   return { ...route, from: route.to, to: route.from }
 }
 
 async function loadRoutes() {
+  routesLoading.value = true
+  routesError.value = ""
+  const savedRoute = getCrossTransferLastRoute().catch(() => null)
   try {
     routes.value = (await listCrossTransferRoutes()).map(normalizeRouteDirection)
-    // 默认不选中线路：先让用户在矩阵/配线架中选择
+    const direction = (await savedRoute) ?? readCachedRoute()
+    if (!direction) return
+
+    const { source_driver: source, target_driver: target } = direction
+    const route = routes.value.find(({ from, to, bidirectional }) => (
+      (from.driver === source && to.driver === target)
+      || (bidirectional && to.driver === source && from.driver === target)
+    ))
+    if (!route) {
+      cacheRoute(null)
+      notify('warning', '上次使用的线路已不可用，请重新选择')
+      return
+    }
+    activeId.value = route.id
+    swapped.value = route.from.driver !== source
+    cacheRoute(direction)
   } catch (e) {
-    notify('error', '获取线路失败: ' + (e instanceof Error ? e.message : String(e)))
+    routesError.value = e instanceof Error ? e.message : String(e)
+    notify('error', '获取线路失败: ' + routesError.value)
+  } finally {
+    routesLoading.value = false
   }
 }
+
+function readCachedRoute(): CrossTransferRouteDirection | null {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(CT_LAST_ROUTE_STORAGE_KEY) || 'null')
+    if (raw && typeof raw === 'object') {
+      const direction = raw as Partial<CrossTransferRouteDirection>
+      if (typeof direction.source_driver === 'string' && typeof direction.target_driver === 'string') {
+        return { source_driver: direction.source_driver, target_driver: direction.target_driver }
+      }
+    }
+  } catch {}
+  return null
+}
+
+function cacheRoute(direction: CrossTransferRouteDirection | null) {
+  try {
+    if (direction) localStorage.setItem(CT_LAST_ROUTE_STORAGE_KEY, JSON.stringify(direction))
+    else localStorage.removeItem(CT_LAST_ROUTE_STORAGE_KEY)
+  } catch {}
+}
+
+function rememberCurrentRoute() {
+  const direction = { source_driver: srcPan.value.driver, target_driver: dstPan.value.driver }
+  cacheRoute(direction)
+  // 按确认顺序提交，避免快速切换时较早的请求覆盖后续选择。
+  pendingRouteSave = pendingRouteSave.then(() => saveCrossTransferLastRoute(direction)).catch(() => {})
+}
+
 async function loadAccounts() {
   try {
     accounts.value = await accountsApi.list()
@@ -1163,7 +1415,9 @@ function loadCtSettings() {
   try {
     const raw = localStorage.getItem(CT_SETTINGS_STORAGE_KEY)
     if (!raw) return
-    const data = JSON.parse(raw)
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return
+    const data = parsed as { conflict?: unknown; fallback?: unknown }
     if (data.conflict === 'skip' || data.conflict === 'rename' || data.conflict === 'overwrite') conflict.value = data.conflict
     if (data.fallback === 'on' || data.fallback === 'off') fallback.value = data.fallback
   } catch {
@@ -1200,17 +1454,18 @@ function updateSettingsDropdownPos() {
   }
 }
 
-function toggleSettingsMenu(e) {
+function toggleSettingsMenu(e?: Event) {
   e?.stopPropagation()
   settingsOpen.value = !settingsOpen.value
   if (settingsOpen.value) nextTick(() => updateSettingsDropdownPos())
 }
 
-function onDocClick(e) {
+function onDocPointerDown(e: Event) {
   if (!settingsOpen.value) return
   const menu = settingsMenuRef.value
   const panel = settingsDropdownRef.value
-  if (menu?.contains(e.target) || panel?.contains(e.target)) return
+  const target = e.target instanceof Node ? e.target : null
+  if (menu?.contains(target) || panel?.contains(target)) return
   settingsOpen.value = false
 }
 
@@ -1219,9 +1474,6 @@ function onSettingsReposition() {
 }
 
 watch([conflict, fallback], saveCtSettings)
-watch(targetSkipUnsupported, (unsupported) => {
-  if (unsupported && conflict.value === 'skip') conflict.value = 'rename'
-})
 watch(targetOverwriteUnsupported, (unsupported) => {
   if (unsupported && conflict.value === 'overwrite') conflict.value = 'rename'
 })
@@ -1237,7 +1489,6 @@ watch(showFooterScrollTips, (show) => {
 function activateUi() {
   if (uiActive) return
   uiActive = true
-  document.addEventListener('click', onDocClick)
   window.addEventListener('scroll', onSettingsReposition, true)
   window.addEventListener('resize', onSettingsReposition)
   if (showFooterScrollTips.value) startFooterTipTimer()
@@ -1249,7 +1500,6 @@ function deactivateUi() {
   settingsOpen.value = false
   pickerOpen.value = false
   stopFooterTipTimer()
-  document.removeEventListener('click', onDocClick)
   window.removeEventListener('scroll', onSettingsReposition, true)
   window.removeEventListener('resize', onSettingsReposition)
 }
@@ -1258,17 +1508,23 @@ onMounted(() => {
   loadCtSettings()
   loadRoutes()
   loadAccounts()
+  document.addEventListener('pointerdown', onDocPointerDown, true)
 })
 onActivated(activateUi)
 onDeactivated(deactivateUi)
 onUnmounted(() => {
   abortCtrl.value?.abort()
   deactivateUi()
+  document.removeEventListener('pointerdown', onDocPointerDown, true)
 })
 </script>
 
 <style scoped>
 .cross-transfer {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   color: var(--text);
   --card-bg: var(--surface);
   --app-bg: var(--bg);
@@ -1278,8 +1534,12 @@ onUnmounted(() => {
   --text-regular: var(--text-regular);
   --primary-color: var(--brand);
   --primary-color-end: var(--brand-end);
-}.logo-chip { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; }.logo-chip img { object-fit: contain; border-radius: var(--radius-sm); }.logo-chip.s26 { width: 26px; height: 26px; }.logo-chip.s26 img { width: 26px; height: 26px; }.transfer-shell {
+}.logo-chip { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; }.logo-chip img { object-fit: contain; border-radius: var(--radius-sm); }.logo-chip.s26 { width: 26px; height: 26px; }.logo-chip.s26 img { width: 26px; height: 26px; }.transfer-topbar .logo-chip.s26 { width: 36px; height: 36px; }.transfer-topbar .logo-chip.s26 img { width: 36px; height: 36px; }.transfer-shell {
   margin-top: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   background: var(--card-bg);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-lg);
@@ -1293,7 +1553,10 @@ onUnmounted(() => {
   padding: 10px 14px;
   background: color-mix(in srgb, var(--app-bg) 55%, var(--card-bg));
   border-bottom: 1px solid var(--border-color);
-}.tb-side { display: flex; align-items: center; gap: 8px; min-width: 0; }.tb-side.tb-dst { justify-content: flex-end; }.tb-title { min-width: 0; }.tb-title span { display: block; font-weight: 700; font-size: 14px; line-height: 1.25; }.tb-title small { display: block; font-size: 11px; font-weight: 500; color: var(--text-secondary); }.tb-title-dst { text-align: right; }.panel-role { flex-shrink: 0; font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: var(--radius-pill); }.tb-src .panel-role { background: rgba(76,116,223,.12); color: #2952cc; }.dst-role { background: rgba(255,140,66,.16); color: #c2410c; }.tb-mid {
+}.tb-side { position: relative; isolation: isolate; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.tb-side:disabled { cursor: not-allowed; }
+.tb-side:disabled .tb-change { color: var(--text-muted); }
+.tb-side.tb-dst { justify-content: flex-end; text-align: right; }.tb-side:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 3px; border-radius: var(--radius-sm); }.tb-side::before { content: ""; position: absolute; inset: -8px -10px; z-index: 0; border-radius: var(--radius-md); background: transparent; transition: background-color .15s ease; pointer-events: none; }.tb-side > * { position: relative; z-index: 1; }.tb-side:enabled:hover::before, .tb-side:focus-visible::before { background: color-mix(in srgb, var(--primary-color) 7%, transparent); }.tb-main { flex: 1; min-width: 0; display: grid; gap: 3px; }.tb-name-row { display: flex; align-items: center; gap: 8px; min-width: 0; }.tb-dst .tb-name-row { justify-content: flex-end; }.tb-name { min-width: 0; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 700; line-height: 1.25; }.tb-meta { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--text-secondary); font-size: 11px; line-height: 1.35; }.tb-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.tb-dst .tb-main { text-align: right; }.tb-dst .tb-meta { justify-content: flex-end; }.tb-change { display: inline-flex; align-items: center; gap: 5px; flex: none; margin-left: 8px; color: var(--primary-color); font-size: 11px; line-height: 1; white-space: nowrap; }.tb-change .lp-svg-icon { width: 10px; height: 10px; }.tb-dst .tb-change { margin-left: 0; margin-right: 8px; }.tb-dst .tb-change .lp-svg-icon { transform: rotate(180deg); }.panel-role { flex-shrink: 0; display: inline-flex; align-items: center; padding: 2px 7px; border: 1px solid transparent; border-radius: 6px; font-size: 10.5px; font-weight: 650; line-height: 1.45; letter-spacing: .02em; }.tb-src .panel-role { background: rgba(76,116,223,.09); border-color: rgba(76,116,223,.1); color: #315cc8; }.dst-role { background: rgba(255,140,66,.1); border-color: rgba(194,65,12,.1); color: #b45309; }.tb-mid {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1327,30 +1590,7 @@ onUnmounted(() => {
 }.tb-swap:hover {
   background: rgba(76,116,223,.16);
   border-color: rgba(76,116,223,.3);
-}.tb-swap-hint { font-size: 10px; color: var(--text-secondary); white-space: nowrap; line-height: 1; }.transfer-body { display: grid; grid-template-columns: 1fr 1fr; align-items: stretch; }.panel { background: var(--card-bg); min-width: 0; overflow: hidden; display: flex; flex-direction: column; }.panel.src { border-right: 1px solid var(--border-color); }.panel-pick { padding: 12px 16px; border-bottom: 1px solid var(--border-color); box-sizing: border-box; }.combo {
-  width: 100%;
-  height: 40px;
-  box-sizing: border-box;
-  border: none;
-  border-radius: var(--radius-md);
-  padding: 0 14px;
-  background: var(--app-bg);
-  color: var(--text-main);
-  font-size: 14px;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  text-align: left;
-  transition: background .15s;
-}.combo:hover { background: rgba(127,127,127,.12); }.combo .c-ic { color: var(--primary-color); flex: 0 0 auto; line-height: 1; }.combo .c-text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  line-height: 20px;
-}.combo .c-text.placeholder { color: var(--text-secondary); }.combo .c-caret { color: var(--text-secondary); flex: 0 0 auto; line-height: 1; }.tree { padding: 6px; height: 300px; overflow: auto; }.tree-host { position: relative; }.tree-empty { color: var(--text-secondary); padding: 28px 12px; text-align: center; }.tree-scan-banner {
+}.tb-swap-hint { font-size: 10px; color: var(--text-secondary); white-space: nowrap; line-height: 1; }.transfer-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; align-items: stretch; }.panel { background: var(--card-bg); min-width: 0; overflow: hidden; display: flex; flex-direction: column; }.panel.src { border-right: 1px solid var(--border-color); }.tree { flex: 1; min-height: 0; height: auto; padding: 6px; overflow: auto; }.tree-host { position: relative; }.tree-empty { color: var(--text-secondary); padding: 28px 12px; text-align: center; }.tree-scan-banner {
   display: flex; align-items: flex-start; gap: 8px;
   margin: 4px 6px 8px; padding: 8px 10px; border-radius: var(--radius-md);
   font-size: 12px; line-height: 1.45; color: var(--text-secondary);
@@ -1373,17 +1613,18 @@ onUnmounted(() => {
   0% { transform: translateX(-120%); }
   100% { transform: translateX(320%); }
 }.ct-footer {
-  margin-top: 10px;
+  margin-top: 0;
   background: linear-gradient(180deg, var(--card-bg), color-mix(in srgb, var(--app-bg) 40%, var(--card-bg)));
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-soft);
+  border: 0;
+  border-top: 1px solid var(--border-color);
+  border-radius: 0;
+  box-shadow: none;
   overflow: visible;
 }.ct-footer-bar {
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 10px 14px;
+  padding: 12px 16px;
 }.ct-footer-left {
   flex: 0 0 auto;
   min-width: 0;
@@ -1477,14 +1718,41 @@ onUnmounted(() => {
 }.footer-island {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px;
+  gap: 8px;
+  padding: 0;
   flex-shrink: 0;
-  border-radius: var(--radius-md);
-  background: var(--card-bg);
-  border: 1px solid var(--border-color);
-  box-shadow: var(--shadow-soft);
-}.footer-island .ct-settings-trigger { border: none; background: transparent; box-shadow: none; }.ct-relay-inline-hint {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.ct-action-group {
+  display: flex;
+  flex: none;
+  width: 176px;
+  height: 38px;
+  border-radius: 10px;
+  overflow: hidden;
+}
+.ct-action-group .ct-btn {
+  justify-content: center;
+  flex: 1 1 50%;
+  min-width: 0;
+  height: 38px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 0;
+  font-size: 12px;
+}
+.ct-action-group .ct-btn:first-child { border-radius: 10px 0 0 10px; }
+.ct-action-group .ct-btn:last-child { border-radius: 0 10px 10px 0; }
+.ct-action-probe:not(:disabled):not(.ct-btn-danger) { background: linear-gradient(135deg, var(--primary-color), var(--primary-color-end)); color: #fff; }
+.ct-action-transfer:not(:disabled):not(.ct-btn-danger) { background: linear-gradient(135deg, #16a34a, #22c55e); color: #fff; }
+.ct-action-group .ct-btn + .ct-btn { box-shadow: inset 1px 0 0 rgba(255,255,255,.28); }
+.ct-action-probe:not(:disabled):not(.ct-btn-danger):hover,
+.ct-action-transfer:not(:disabled):not(.ct-btn-danger):hover { filter: brightness(.96); }
+.ct-action-group .ct-btn:disabled { opacity: 1; background: var(--surface-sunken); border: 1px solid var(--border); color: var(--text-muted); box-shadow: none; filter: none; }
+.ct-action-group .ct-btn:disabled + .ct-btn:disabled { border-left-color: var(--border); }.footer-island .ct-settings-trigger { border: none; background: transparent; box-shadow: none; }.ct-relay-inline-hint {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1568,7 +1836,7 @@ onUnmounted(() => {
   font-size: 11px;
   line-height: 1.4;
   color: var(--text-muted);
-}.ct-btn { display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--card-bg); color: var(--text-regular); font-size: 14px; font-weight: 600; cursor: pointer; transition: filter .2s, opacity .2s; white-space: nowrap; }.ct-btn:disabled { opacity: .5; cursor: not-allowed; }.ct-btn-primary { background: linear-gradient(135deg, var(--primary-color), var(--primary-color-end)); border-color: transparent; color: #fff; box-shadow: var(--shadow-brand); }.ct-btn-primary:not(:disabled):hover { filter: brightness(1.06); }.ct-btn-go { background: linear-gradient(135deg, #16a34a, #22c55e); border-color: transparent; color: #fff; box-shadow: var(--shadow-brand); }.ct-btn-go:not(:disabled):hover { filter: brightness(1.06); }.ct-btn-danger { background: rgba(239,68,68,.1); border-color: rgba(239,68,68,.3); color: #dc2626; }.ct-btn-danger:not(:disabled):hover { background: rgba(239,68,68,.18); }:global(:root[data-theme="dark"]) .cross-transfer {
+}.ct-btn { display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--card-bg); color: var(--text-regular); font-size: 14px; font-weight: 600; cursor: pointer; transition: filter .2s, opacity .2s; white-space: nowrap; }.ct-btn:disabled { opacity: .5; cursor: not-allowed; }.ct-btn-danger { background: rgba(239,68,68,.1); border-color: rgba(239,68,68,.3); color: #dc2626; }.ct-btn-danger:not(:disabled):hover { background: rgba(239,68,68,.18); }:global(:root[data-theme="dark"]) .cross-transfer {
 }:global(:root[data-theme="dark"]) .ct-settings-dropdown-portal {
   background:
     linear-gradient(180deg, color-mix(in srgb, var(--surface) 92%, #1f2937), var(--surface));
@@ -1603,21 +1871,117 @@ onUnmounted(() => {
   background: var(--brutal-yellow);
   color: var(--brutal-ink);
   box-shadow: none;
-}@media (max-width: 1080px) {
-  .transfer-topbar { grid-template-columns: 1fr; gap: 8px; text-align: center; }
-  .tb-side.tb-src, .tb-side.tb-dst { justify-content: center; }
-  .tb-title-dst { text-align: center; }
+}.route-state {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 28px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  background: var(--card-bg);
+  color: var(--text-secondary);
+  text-align: center;
+}
+.route-state strong { color: var(--text-main); font-size: 14px; }
+.route-state span { max-width: 420px; font-size: 12px; line-height: 1.55; }
+.route-state__btn { margin-top: 6px; padding: 8px 14px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--card-bg); color: var(--text-regular); font-size: 12px; font-weight: 600; cursor: pointer; }
+.route-state__btn:hover { border-color: color-mix(in srgb, var(--primary-color) 35%, var(--border-color)); color: var(--primary-color); }
+.route-onboarding { flex: 1; min-height: 0; display: flex; }
+.route-onboarding .mx-shell--inline { width: 100%; max-height: none; height: 100%; border-radius: var(--radius-lg); box-shadow: none; }
+.route-onboarding .mx-shell--light {
+  color: var(--text);
+  background: #f8fbff;
+  border: 1px solid var(--border-color);
+  box-shadow: none;
+}
+.mx-shell--light .mx-bar { color: var(--text); border-bottom: 1px solid var(--border-color); padding-bottom: 12px; }
+.mx-shell--light .mx-title { color: var(--text); }
+.mx-shell--light .mx-status { color: var(--text-secondary); }
+.mx-shell--light .mx-scroll { color: var(--text); }
+.mx-shell--light .mx-foot { border-top: 1px solid var(--border-color); }
+.mx-shell--light .mx-btn { border-color: var(--border-color); background: var(--card-bg); color: var(--text-secondary); }
+.mx-shell--light .mx-btn.go { border-color: transparent; background: linear-gradient(135deg, var(--primary-color), var(--primary-color-end)); color: #fff; box-shadow: 0 5px 14px rgba(76, 116, 223, 0.22); }
+.mx-shell--light .mx-btn.go:disabled { opacity: 1; background: var(--surface-sunken); border-color: var(--border-color); color: var(--text-muted); box-shadow: none; }
+.route-onboarding .mx-scroll {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* 有剩余高度时上下均分；星图高于容器时 auto margin 归零，仍从顶部开始滚动。 */
+.route-onboarding .mx-scroll > * { width: 100%; margin-block: auto; }
+
+.tb-side.mobile-endpoint,
+.mobile-swap-row { display: none; }
+
+@media (max-width: 1080px) {
+  .transfer-topbar { display: none; }
+  .tb-side.mobile-endpoint {
+    display: flex;
+    width: 100%;
+    min-height: 58px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border-color);
+    background: var(--card-bg);
+  }
+  .mobile-swap-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 42px;
+    padding: 3px 0;
+    border-bottom: 1px solid var(--border-color);
+    background: var(--card-bg);
+  }
+  .mobile-swap-row .tb-swap .lp-svg-icon,
+  .mobile-swap-row .tb-flow .lp-svg-icon {
+    transform: rotate(90deg);
+  }
+  .transfer-shell { flex: none; }
+  .transfer-body { flex: none; }
+  .tree { flex: none; height: 300px; }
+  .cross-transfer { height: auto; }
+  .tb-side.tb-src, .tb-side.tb-dst { justify-content: flex-start; }
+  .tb-dst { text-align: left; }
+  .tb-dst .logo-chip { order: 1; }
+  .tb-dst .tb-main { order: 2; text-align: left; }
+  .tb-dst .tb-name-row { justify-content: flex-start; }
+  .tb-dst .tb-name { order: 1; }
+  .tb-dst .panel-role { order: 2; }
+  .tb-dst .tb-meta { justify-content: flex-start; }
+  .tb-dst .tb-path { order: 1; }
+  .tb-dst .tb-change { order: 2; margin-left: 8px; margin-right: 0; }
+  .tb-dst .tb-change .lp-svg-icon { transform: none; }
   .tb-swap-hint { display: none; }
   .transfer-body { grid-template-columns: 1fr; }
   .panel.src { border-right: none; border-bottom: 1px solid var(--border-color); }
-  .ct-footer-bar { flex-wrap: wrap; row-gap: 8px; }
+  .ct-footer-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    padding: 11px 14px;
+  }
+  .ct-footer-left { width: 100%; }
+  .ft-stats { width: 100%; justify-content: space-between; gap: 6px; }
   .ct-footer-center {
-    flex: 1 1 100%;
-    order: 3;
+    width: 100%;
     padding: 0;
+    order: initial;
   }
   .ct-footer-center .ft-prog-row { max-width: 100%; }
-  .footer-island { margin-left: auto; flex-wrap: wrap; }
+  .footer-island {
+    display: flex;
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-end;
+    flex-wrap: nowrap;
+  }
+  .footer-island .ct-settings-menu { margin-right: auto; }
 }/* ===== 秒传航线图弹层：整套深色（与航线画布一体，参照演示） ===== */
 .mx-shell {
   display: flex;
@@ -1700,7 +2064,6 @@ onUnmounted(() => {
   font-weight: 600;
   cursor: pointer;
 }
-.mx-btn.ghost:hover { color: #fff; background: rgba(140, 170, 255, 0.12); }
 .mx-btn.go {
   border-color: transparent;
   color: #fff;
@@ -1708,15 +2071,6 @@ onUnmounted(() => {
   box-shadow: 0 8px 24px rgba(76, 116, 223, 0.45);
 }
 .mx-btn.go:disabled { opacity: 0.35; cursor: not-allowed; box-shadow: none; }
-
-.mx-empty {
-  padding: 46px 12px;
-  text-align: center;
-  color: #7f93c4;
-}
-.mx-empty i { font-size: 30px; margin-bottom: 8px; color: #7f93c4; }
-.mx-empty p { font-weight: 600; color: #dbe6ff; }
-.mx-empty small { font-size: 12px; }
 
 @media (max-width: 640px) {
   .mx-shell {

@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from "vue";
 import SvgIcon from "@/components/icons/SvgIcon.vue";
 import { useHomeFooterStatus } from "@/composables/useHomeFooterStatus";
 import { usePerformancePanel } from "@/composables/usePerformancePanel";
@@ -10,22 +9,6 @@ import {
   COLLAB_URL,
   GITHUB_URL,
 } from "@/version";
-
-// 简约首页：footer 只留版本号 + 性能 + 传输任务（状态由 FileBrowser 经 useHomeFooterStatus 推送）。
-const COMPACT_HOME_KEY = "litepan:index:compact-home-enabled";
-const compactHome = ref(false);
-
-function syncCompactHome() {
-  compactHome.value = localStorage.getItem(COMPACT_HOME_KEY) === "1";
-}
-
-onMounted(() => {
-  syncCompactHome();
-  window.addEventListener("storage", syncCompactHome);
-});
-onUnmounted(() => {
-  window.removeEventListener("storage", syncCompactHome);
-});
 
 const { status, openTaskPanel } = useHomeFooterStatus();
 // 性能面板展开状态持久化（与工具栏性能面板共享同一状态/存储），刷新后保持
@@ -59,7 +42,7 @@ const badges = [
 <template>
   <footer class="footer">
     <div class="container footer__inner">
-      <template v-if="!compactHome">
+      <template v-if="!status.compactHome">
         <template v-for="(item, index) in badges" :key="item.key">
           <span v-if="index > 0" class="footer__sep" aria-hidden="true">|</span>
           <a

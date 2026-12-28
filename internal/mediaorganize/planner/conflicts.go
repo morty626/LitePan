@@ -205,8 +205,8 @@ func (p *Planner) detectTargetNameConflicts() {
 		if action.Status == "done" || action.Status == "skipped" || action.Status == "failed" {
 			continue
 		}
-		targetParentID, ok := p.resolveExistingTargetParent(action.TargetParentID)
-		if !ok || targetParentID == "" {
+		targetParentID := p.resolveExistingTargetParent(action.TargetParentID)
+		if targetParentID == "" {
 			continue
 		}
 		action.Metadata = ensurePlanMeta(action.Metadata)
@@ -231,53 +231,38 @@ func (p *Planner) detectTargetNameConflicts() {
 	}
 }
 
-func (p *Planner) resolveExistingTargetParent(parentRef string) (string, bool) {
-	parentRef = strings.TrimSpace(parentRef)
-	if parentRef == "" {
-		return "", false
+func (p *Planner) resolveExistingTargetParent(parentRef string) string {
+	if strings.TrimSpace(parentRef) == "" {
+		return ""
 	}
-	if !strings.HasPrefix(parentRef, "ref:") {
-		return parentRef, true
+	actionID, ref := strings.CutPrefix(parentRef, "ref:")
+	if !ref {
+		return parentRef
 	}
-	actionID := strings.TrimPrefix(parentRef, "ref:")
 	for i := range p.actions {
 		action := &p.actions[i]
 		if action.ID != actionID {
 			continue
 		}
-		parentID, ok := p.resolveExistingTargetParent(action.TargetParentID)
-		if !ok || parentID == "" {
-			return "", false
+		if action.Kind != moplan.ActionKindEnsureDir && action.Kind != moplan.ActionKindMoveAndRenameDir {
+			return ""
 		}
-		switch action.Kind {
-		case moplan.ActionKindEnsureDir, moplan.ActionKindMoveAndRenameDir:
-			existingID, err := p.findExistingChild(parentID, action.TargetName, true)
-			if err != nil || existingID == "" {
-				return "", false
+		parentID := p.resolveExistingTargetParent(action.TargetParentID)
+		if parentID == "" {
+			return ""
+		}
+		items, err := p.listDir(parentID)
+		if err != nil {
+			return ""
+		}
+		for _, item := range items {
+			if item.IsDir && item.Name == action.TargetName {
+				return item.ID
 			}
-			return existingID, true
-		default:
-			return "", false
 		}
+		break
 	}
-	return "", false
-}
-
-func (p *Planner) findExistingChild(parentID, name string, dirOnly bool) (string, error) {
-	items, err := p.listDir(parentID)
-	if err != nil {
-		return "", err
-	}
-	for _, item := range items {
-		if item.Name != name {
-			continue
-		}
-		if dirOnly && !item.IsDir {
-			continue
-		}
-		return item.ID, nil
-	}
-	return "", nil
+	return ""
 }
 
 func (p *Planner) addTargetConflictSkip(action *moplan.PlanAction, reason string) {
@@ -304,7 +289,7 @@ func aMetadata(a *moplan.PlanAction, key string) any {
 }
 
 func strMeta(v any, fallback string) string {
-	if s := strings.TrimSpace(fmt.Sprint(v)); s != "" && s != "<nil>" {
+	if s, _ := v.(string); strings.TrimSpace(s) != "" {
 		return s
 	}
 	return fallback
@@ -316,10 +301,14 @@ func (p *Planner) tryWholeDirMoveOptimization() {
 	}
 	// 只有源目录的所有媒体都去同一落点时，才能用整搬代替逐文件移动。
 	byTarget := map[string]map[string]int{}
+	workRoots := map[string]bool{}
 	used := map[string]bool{}
 	for _, a := range p.actions {
 		if a.Status == "skipped" || a.Status == "failed" {
 			continue
+		}
+		if a.Metadata["is_work_dir"] == true {
+			workRoots[strMeta(a.Metadata["source_dir_id"], "")] = true
 		}
 		if a.Kind == moplan.ActionKindMoveAndRenameDir {
 			used[a.SourceID] = true
@@ -347,6 +336,10 @@ func (p *Planner) tryWholeDirMoveOptimization() {
 		}
 		for sourceID, planned := range counts {
 			if sourceID == "" || sourceID == p.parentID || used[sourceID] || planned != p.dirMemberCount[sourceID] {
+				continue
+			}
+			// 剧集根目录的海报等文件应跟随作品，不能把根目录直接搬成季目录。
+			if season && workRoots[sourceID] {
 				continue
 			}
 			if work && sourceID != strMeta(a.Metadata["source_dir_id"], "") {

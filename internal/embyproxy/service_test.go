@@ -12,11 +12,29 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"litepan/internal/domain"
 	"litepan/internal/playback"
 	"litepan/internal/settings"
 	"litepan/internal/store"
 	"litepan/internal/strm"
 )
+
+func TestOptionalURLAndSavedConfigValidation(t *testing.T) {
+	in := UpdateRequest{Name: "媒体库", APIKey: "key", Port: "8097"}
+	if cfg, err := ConfigFromUpdate(in); err != nil || cfg.EmbyURL != "" {
+		t.Fatalf("空地址归一化：%+v，%v", cfg, err)
+	}
+	svc := testEmbyProxyService(t, "http://example.test")
+	_, err := svc.Replace(t.Context(), true, []UpdateRequest{in})
+	if ae, ok := domain.AsAppError(err); !ok || ae.Code != domain.CodeValidation {
+		t.Fatalf("保存缺地址的配置应报校验错误：%v", err)
+	}
+	in.EmbyURL = "not-a-url"
+	_, err = ConfigFromUpdate(in)
+	if ae, ok := domain.AsAppError(err); !ok || ae.Code != domain.CodeValidation {
+		t.Fatalf("地址格式错误应报校验错误：%v", err)
+	}
+}
 
 func TestUpdateRequestAcceptsNumericPort(t *testing.T) {
 	var in UpdateRequest
@@ -199,6 +217,25 @@ func TestRedirectSTRMStreamUsesPlaybackResponseForProxyMode(t *testing.T) {
 	}
 	if got := string(body); got != "proxied" {
 		t.Fatalf("响应体=%q", got)
+	}
+}
+
+func TestEmbyMediaSourceCacheKeyIncludesServerAddress(t *testing.T) {
+	cfg := Config{ID: "same-config", EmbyURL: "https://a.example.com/"}
+	first := embyMediaSourceCacheKey(cfg, "media-source-1")
+
+	if got := embyMediaSourceCacheKey(Config{ID: cfg.ID, EmbyURL: "https://a.example.com"}, "media-source-1"); got != first {
+		t.Fatalf("末尾斜杠不应改变缓存键：%q != %q", got, first)
+	}
+
+	changed := embyMediaSourceCacheKey(Config{ID: cfg.ID, EmbyURL: "https://b.example.com/"}, "media-source-1")
+	if changed == first {
+		t.Fatalf("修改服务器地址后缓存键不应相同：%q", first)
+	}
+
+	withoutID := embyMediaSourceCacheKey(Config{EmbyURL: cfg.EmbyURL}, "media-source-1")
+	if withoutID == first {
+		t.Fatalf("缺少配置 ID 时也应保留服务器地址：%q", first)
 	}
 }
 
@@ -468,5 +505,42 @@ func TestIsExpectedClientDisconnect(t *testing.T) {
 	}
 	if isExpectedClientDisconnect(context.Background(), fmt.Errorf("upstream returned 401")) {
 		t.Fatal("真实上游错误不应被当成客户端取消")
+	}
+}
+
+func TestEmbyForKodiDoubleSlashStreamPathRedirects(t *testing.T) {
+	fileID := "file-double-slash"
+	litepanURL := fmt.Sprintf("http://192.168.60.8:5211/api/strm/play/12/%s/t/token/n/demo.mkv", strm.EncodeFileKey(fileID))
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/Items") {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, fmt.Sprintf(`{"Items":[{"Id":"123","MediaSources":[{"Id":"ms1","Path":%q}]}]}`, litepanURL))
+	}))
+	defer upstream.Close()
+
+	svc := testEmbyProxyService(t, upstream.URL)
+	var gotAccountID int64
+	var gotFileID string
+	svc.servePlayback = func(w http.ResponseWriter, _ *http.Request, req playback.Request, _ playback.Intent) error {
+		gotAccountID = req.AccountID
+		gotFileID = req.FileID
+		w.Header().Set("Location", "https://cdn.example/double-slash.mkv")
+		w.WriteHeader(http.StatusFound)
+		return nil
+	}
+
+	for _, requestPath := range []string{"//emby/Videos/123/stream", "/emby//Videos/123/stream"} {
+		req := httptest.NewRequest(http.MethodGet, "http://litepan.test:8097"+requestPath+"?MediaSourceId=ms1&api_key=test-key", nil)
+		rec := httptest.NewRecorder()
+		svc.handle(rec, req)
+		if rec.Code != http.StatusFound {
+			t.Fatalf("%q 状态码=%d，响应=%s", requestPath, rec.Code, rec.Body.String())
+		}
+		if gotAccountID != 12 || gotFileID != fileID {
+			t.Fatalf("%q 播放参数错误：account=%d file=%q", requestPath, gotAccountID, gotFileID)
+		}
 	}
 }

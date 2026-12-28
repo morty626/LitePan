@@ -30,10 +30,11 @@ const props = defineProps<{
   uploadTaskFailed?: boolean;
   uploadTaskSuccess?: boolean;
   uploadTaskLabel?: string;
-  uploadTaskCount?: number;
   favoritesOpen?: boolean;
   offlineDownloadSupported?: boolean;
   compactHome?: boolean;
+  // 小屏悬浮账号模式由独立返回条承担导航，隐藏简约工具栏的导航行。
+  hideNavigation?: boolean;
 }>();
 
 const createItems = computed<DropdownMenuItem[]>(() => {
@@ -57,8 +58,14 @@ function onCreateSelect(key: string) {
 </script>
 
 <template>
-  <div class="file-toolbar" :class="{ 'file-toolbar--compact': compactHome }">
-    <div v-if="compactHome" class="file-toolbar__navigation">
+  <div
+    class="file-toolbar"
+    :class="{
+      'file-toolbar--compact': compactHome,
+      'file-toolbar--no-navigation': compactHome && hideNavigation,
+    }"
+  >
+    <div v-if="compactHome && !hideNavigation" class="file-toolbar__navigation">
       <slot name="navigation" :performance-expanded="performanceExpanded" />
     </div>
     <div class="file-toolbar__left">
@@ -143,9 +150,6 @@ function onCreateSelect(key: string) {
           <span v-else class="transfer-status-icon transfer-status-icon-svg">
             <SvgIcon name="badge-upload" :size="14" />
           </span>
-        </span>
-        <span v-if="compactHome && (uploadTaskCount || 0) > 0" class="transfer-status-badge">
-          {{ Math.min(uploadTaskCount || 0, 99) }}
         </span>
         <span class="transfer-status-text">{{ uploadTaskLabel || "暂无传输任务" }}</span>
       </button>

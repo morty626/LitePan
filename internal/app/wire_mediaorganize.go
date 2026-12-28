@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"litepan/internal/aiorganize"
 	"litepan/internal/classifyorganize"
 	"litepan/internal/domain"
+	"litepan/internal/eventbus"
 	"litepan/internal/file"
 	"litepan/internal/logx"
 	"litepan/internal/mediaorganize"
@@ -21,6 +23,7 @@ func wireMediaOrganize(
 	files *file.Service,
 	logs *logx.Manager,
 	dataDir string,
+	bus *eventbus.Bus,
 	ai *aiorganize.Service,
 	classifier *classifyorganize.Service,
 ) *mediaorganize.Service {
@@ -30,6 +33,7 @@ func wireMediaOrganize(
 		Settings:       st.settings,
 		DataDir:        dataDir,
 		Log:            logs.For(logx.ModuleFileOp),
+		Bus:            bus,
 		Classification: classifier,
 		Planner: plannerAdapter{
 			files:          files,
@@ -156,7 +160,7 @@ func (a executorAdapter) Apply(
 	}
 	ex := executor.New(ctx, a.files, plan, accountID, overwrite, logFn, stopFn)
 	_, err := ex.Apply()
-	if err != nil && strings.Contains(err.Error(), "stopped") {
+	if errors.Is(err, executor.ErrStopped) {
 		return mediaorganize.ErrTaskAborted
 	}
 	return err

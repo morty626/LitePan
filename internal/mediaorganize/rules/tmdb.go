@@ -220,6 +220,11 @@ func PickUniqueTMDBAdjacentYearMatch(results []map[string]any, expectedYear *int
 	return nil
 }
 
+func IsSameTMDBTitle(title, localized, original string) bool {
+	key := strongTMDBTitleKey(title)
+	return key != "" && (key == strongTMDBTitleKey(localized) || key == strongTMDBTitleKey(original))
+}
+
 func strongTMDBTitleKey(title string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
@@ -405,13 +410,6 @@ func PickBestTitleForTMDB(candidates ...string) string {
 		}
 	}
 	return cleaned[0]
-}
-
-func abs(n int) int {
-	if n < 0 {
-		return -n
-	}
-	return n
 }
 
 var (

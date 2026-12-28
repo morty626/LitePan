@@ -79,7 +79,7 @@ func wireServices(cfg config.Config, logs *logx.Manager, st *storeBundle, core *
 	retentionSvc, retentionCoord := wireCacheRetention(st, fileSvc, core.cache, core.bus, logs)
 	aiOrganizeSvc := aiorganize.New(st.settings)
 	classifyOrganizeSvc := classifyorganize.New(st.settings)
-	mediaOrganizeSvc := wireMediaOrganize(st, fileSvc, logs, cfg.DataDir, aiOrganizeSvc, classifyOrganizeSvc)
+	mediaOrganizeSvc := wireMediaOrganize(st, fileSvc, logs, cfg.DataDir, core.bus, aiOrganizeSvc, classifyOrganizeSvc)
 	strmScrapeSvc := strmscrape.New(strmscrape.Options{
 		Strm:     strmSvc,
 		Settings: st.settings,
@@ -122,14 +122,15 @@ func wireServices(cfg config.Config, logs *logx.Manager, st *storeBundle, core *
 	fuseSvc.Register(core.bus)
 	_ = fuseSvc.PrepareMountRoot()
 	lifecycle := &accountLifecycle{
-		fuse:      fuseSvc,
-		readCache: fuseReadCache,
-		strm:      coord,
-		strmSvc:   strmSvc,
-		retention: retentionCoord,
-		media:     mediaOrganizeSvc,
-		favorites: favoritesSvc,
-		offline:   offlineDownloadSvc,
+		fuse:         fuseSvc,
+		readCache:    fuseReadCache,
+		strm:         coord,
+		strmSvc:      strmSvc,
+		retention:    retentionCoord,
+		retentionSvc: retentionSvc,
+		media:        mediaOrganizeSvc,
+		favorites:    favoritesSvc,
+		offline:      offlineDownloadSvc,
 	}
 	accountSvc := account.NewService(account.Options{
 		Accounts:      st.store.Accounts,

@@ -5,6 +5,8 @@ import AdminAccountChip from "@/components/admin/AdminAccountChip.vue";
 import AdminGlobalActions from "@/components/admin/AdminGlobalActions.vue";
 import AdminNavIcon from "@/components/admin/AdminNavIcon.vue";
 import { useAdminLoadingBar } from "@/composables/useAdminLoadingBar";
+import type { AdminMenuAppearance } from "@/config/adminMenu";
+import "@/styles/admin-menu.css";
 
 interface NavItem {
   key: string;
@@ -14,36 +16,43 @@ interface NavItem {
 
 const SIDEBAR_COLLAPSED_KEY = "litepan-admin-sidebar-collapsed";
 const MOBILE_BREAKPOINT = 768;
+const SIDEBAR_RAIL_BREAKPOINT = 1280;
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     nav: NavItem[];
     modelValue: string;
-    pageTitle?: string;
-    crumbs?: Array<{ label: string; to?: { page: string; tab?: string } }>;
+    appearance: AdminMenuAppearance;
     lockedKeys?: string[];
     homeReturnMode?: "sidebar" | "top_icon";
+    navLoading?: boolean;
   }>(),
-  { homeReturnMode: "top_icon" },
+  { homeReturnMode: "top_icon", navLoading: false },
 );
 const emit = defineEmits<{
   "update:modelValue": [string];
   preload: [string];
   logout: [];
+  "edit-menu": [];
   goHome: [];
-  navigate: [{ page: string; tab?: string }];
 }>();
 
 const sidebarCollapsed = ref(false);
+const sidebarRailExpanded = ref(false);
 const mobileDrawerOpen = ref(false);
 const isMobile = ref(false);
+const isMedium = ref(false);
 const { visible: pageLoadingVisible } = useAdminLoadingBar();
 
-const sidebarCompact = computed(() => !isMobile.value && sidebarCollapsed.value);
+const sidebarCompact = computed(() => {
+  if (isMobile.value) return false;
+  if (isMedium.value) return !sidebarRailExpanded.value;
+  return sidebarCollapsed.value;
+});
 
 const sidebarToggleLabel = computed(() => {
   if (isMobile.value) return mobileDrawerOpen.value ? "关闭菜单" : "打开菜单";
-  return sidebarCollapsed.value ? "展开侧栏" : "收起侧栏";
+  return sidebarCompact.value ? "展开侧栏" : "收起侧栏";
 });
 
 function readCollapsedPref() {
@@ -61,18 +70,25 @@ function persistCollapsedPref() {
 }
 
 function syncViewport() {
+  const wasMedium = isMedium.value;
   isMobile.value = window.innerWidth <= MOBILE_BREAKPOINT;
+  isMedium.value = !isMobile.value && window.innerWidth <= SIDEBAR_RAIL_BREAKPOINT;
+  if (isMedium.value !== wasMedium) sidebarRailExpanded.value = false;
   if (!isMobile.value) mobileDrawerOpen.value = false;
 }
 
 function syncSidebarWidthVar() {
-  const width = isMobile.value ? "0px" : sidebarCollapsed.value ? "64px" : "220px";
+  const width = isMobile.value ? "0px" : sidebarCompact.value ? "64px" : "220px";
   document.documentElement.style.setProperty("--sidebar-width", width);
 }
 
 function toggleSidebar() {
   if (isMobile.value) {
     mobileDrawerOpen.value = !mobileDrawerOpen.value;
+    return;
+  }
+  if (isMedium.value) {
+    sidebarRailExpanded.value = !sidebarRailExpanded.value;
     return;
   }
   sidebarCollapsed.value = !sidebarCollapsed.value;
@@ -105,7 +121,7 @@ onMounted(() => {
   window.addEventListener("keydown", onKeydown);
 });
 
-watch([sidebarCollapsed, isMobile], () => {
+watch([sidebarCompact, isMobile], () => {
   syncSidebarWidthVar();
 });
 
@@ -127,6 +143,7 @@ onBeforeUnmount(() => {
     class="admin"
     :class="{
       'admin--collapsed': sidebarCompact,
+      'admin--cut-selection': appearance.selection === 'cut-owl' && !sidebarCompact,
       'admin--drawer-open': isMobile && mobileDrawerOpen,
       'admin--mobile': isMobile,
     }"
@@ -139,7 +156,7 @@ onBeforeUnmount(() => {
       @click="closeMobileDrawer"
     />
 
-    <aside class="sidebar">
+    <aside class="sidebar" :data-admin-menu-size="appearance.size">
       <header class="sidebar__header">
         <!-- 点击 logo 展开/收缩侧栏（桌面端）；hover 显示自定义 tooltip 提示 -->
         <span
@@ -153,41 +170,63 @@ onBeforeUnmount(() => {
             class="sidebar__logo"
           />
           <span v-if="!isMobile" class="sidebar-logo-tip" role="tooltip">
-            {{ sidebarCollapsed ? "展开侧栏" : "收缩侧栏" }}
+            {{ sidebarCompact ? "展开侧栏" : "收缩侧栏" }}
           </span>
         </span>
       </header>
 
-      <nav class="sidebar__nav">
-        <button
-          v-for="item in nav"
-          :key="item.key"
-          class="nav-item"
-          :class="{
-            'nav-item--active': item.key === modelValue,
-            'nav-item--locked': lockedKeys?.includes(item.key),
-          }"
-          :disabled="lockedKeys?.includes(item.key)"
-          @pointerenter="emit('preload', item.key)"
-          @focus="emit('preload', item.key)"
-          @click="selectNav(item.key)"
-        >
-          <AdminNavIcon :name="item.icon" class="nav-item__icon" />
-          <span class="nav-item__label">{{ item.label }}</span>
-        </button>
-        <button
-          v-if="homeReturnMode === 'sidebar'"
-          type="button"
-          class="nav-item nav-item--home"
-          @click="goHomeFromSidebar"
-        >
-          <AdminNavIcon name="home" class="nav-item__icon" />
-          <span class="nav-item__label">返回首页</span>
-        </button>
+      <nav class="sidebar__nav" :aria-busy="navLoading">
+        <template v-if="navLoading">
+          <span v-for="index in 5" :key="`nav-skeleton-${index}`" class="nav-item nav-item--skeleton" aria-hidden="true">
+            <span class="nav-skeleton nav-skeleton__icon" />
+            <span class="nav-skeleton nav-skeleton__label" />
+          </span>
+        </template>
+        <template v-else>
+          <button
+            v-for="item in nav"
+            :key="item.key"
+            type="button"
+            class="nav-item"
+            :class="{
+              'nav-item--active': item.key === modelValue,
+              'nav-item--locked': lockedKeys?.includes(item.key),
+            }"
+            :aria-current="item.key === modelValue ? 'page' : undefined"
+            :disabled="lockedKeys?.includes(item.key)"
+            @pointerenter="emit('preload', item.key)"
+            @focus="emit('preload', item.key)"
+            @click="selectNav(item.key)"
+          >
+            <AdminNavIcon :name="item.icon" class="nav-item__icon" />
+            <span class="nav-item__label">{{ item.label }}</span>
+            <span
+              v-if="appearance.selection === 'cut-owl' && item.key === modelValue &&
+                !sidebarCompact && (!isMobile || mobileDrawerOpen)"
+              class="admin-nav-arrows"
+              aria-hidden="true"
+            >
+              <i>›</i><i>›</i><i>›</i>
+            </span>
+          </button>
+          <button
+            v-if="homeReturnMode === 'sidebar'"
+            type="button"
+            class="nav-item nav-item--home"
+            @click="goHomeFromSidebar"
+          >
+            <AdminNavIcon name="home" class="nav-item__icon" />
+            <span class="nav-item__label">返回首页</span>
+          </button>
+        </template>
       </nav>
 
       <footer class="sidebar__footer">
-        <AdminAccountChip :compact="sidebarCompact" @logout="emit('logout')" />
+        <AdminAccountChip
+          :compact="sidebarCompact"
+          @logout="emit('logout')"
+          @edit-menu="emit('edit-menu')"
+        />
       </footer>
     </aside>
 
@@ -205,27 +244,9 @@ onBeforeUnmount(() => {
         <SvgIcon :name="mobileDrawerOpen ? 'hand-close' : 'hand-menu'" :size="18" />
       </button>
 
-      <!-- 真面包屑：后台 / 页面 / 当前 tab（可点击项跳转，当前项高亮） -->
-      <div v-if="crumbs?.length" class="global-chrome__context global-chrome__context--crumbs">
-        <template v-for="(crumb, i) in crumbs" :key="`${crumb.label}-${i}`">
-          <button
-            v-if="crumb.to"
-            type="button"
-            class="global-chrome__crumb-link"
-            @click="emit('navigate', crumb.to)"
-          >
-            {{ crumb.label }}
-          </button>
-          <span v-else class="global-chrome__crumb-current">{{ crumb.label }}</span>
-          <span v-if="i < crumbs.length - 1" class="global-chrome__sep">/</span>
-        </template>
-      </div>
-      <div v-else-if="pageTitle" class="global-chrome__context">
-        <span class="global-chrome__crumb">后台</span>
-        <span class="global-chrome__sep">/</span>
-        <span class="global-chrome__title">{{ pageTitle }}</span>
-      </div>
+      <div id="admin-chrome-tabs" class="global-chrome__tabs"></div>
       <div class="global-chrome__spacer" />
+      <div id="admin-chrome-actions" class="global-chrome__actions"></div>
       <AdminGlobalActions
         :show-home-return="homeReturnMode === 'top_icon'"
         @go-home="emit('goHome')"
@@ -245,7 +266,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .admin {
-  --admin-chrome-h: 44px;
+  --admin-chrome-h: 55px;
   --sidebar-width: 220px;
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
@@ -277,9 +298,9 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   background: var(--admin-sidebar-bg);
-  border-right: 1px solid var(--admin-sidebar-border);
   box-shadow: var(--admin-sidebar-shadow);
   color: #fff;
+  border-right: 1px solid var(--admin-sidebar-border);
   border-top-right-radius: var(--radius-lg);
   transition: transform 0.28s ease, box-shadow 0.28s ease;
 }
@@ -353,8 +374,9 @@ onBeforeUnmount(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--admin-menu-gap);
   padding: 10px 16px 16px;
+  overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.35) transparent;
@@ -369,8 +391,17 @@ onBeforeUnmount(() => {
   border-radius: 4px;
 }
 
-.sidebar__nav::-webkit-scrollbar-track {
-  background: transparent;
+.admin--cut-selection .sidebar {
+  border-right: 0;
+}
+
+.admin--cut-selection .sidebar__nav {
+  padding-inline-end: 0;
+  scrollbar-width: none;
+}
+
+.admin--cut-selection .sidebar__nav::-webkit-scrollbar {
+  display: none;
 }
 
 .sidebar__footer {
@@ -380,9 +411,11 @@ onBeforeUnmount(() => {
 }
 
 .nav-item {
+  position: relative;
   display: flex;
+  flex: none;
   align-items: center;
-  height: 50px;
+  height: var(--admin-menu-row-height);
   padding: 0 20px;
   width: 100%;
   text-align: left;
@@ -390,9 +423,9 @@ onBeforeUnmount(() => {
   background: transparent;
   color: rgba(255, 255, 255, 0.85);
   border-radius: var(--radius-md);
-  font-size: 14px;
+  font-size: var(--admin-menu-font-size);
   font-weight: 500;
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
   cursor: pointer;
 }
 
@@ -409,9 +442,55 @@ onBeforeUnmount(() => {
   box-shadow: var(--admin-nav-active-shadow);
 }
 
+.admin--cut-selection .nav-item {
+  border-radius: var(--radius-md) 0 0 var(--radius-md);
+}
+
+.admin--cut-selection .nav-item--active {
+  padding-inline-end: 52px;
+}
+
 .nav-item--home {
   text-decoration: none;
   margin-top: 4px;
+}
+
+.nav-item--skeleton {
+  pointer-events: none;
+  cursor: default;
+  gap: 24px;
+}
+
+.nav-skeleton {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 5px;
+  animation: nav-skeleton-pulse 1.35s ease-in-out infinite;
+}
+
+.nav-skeleton__icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+.nav-skeleton__label {
+  width: 82px;
+  height: 9px;
+}
+
+.admin--collapsed .nav-item--skeleton {
+  justify-content: center;
+  padding: 0;
+  gap: 0;
+}
+
+.admin--collapsed .nav-skeleton__label {
+  display: none;
+}
+
+@keyframes nav-skeleton-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.95; }
 }
 
 .nav-item--locked,
@@ -432,6 +511,9 @@ onBeforeUnmount(() => {
 
 .nav-item__label {
   min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .admin--collapsed .sidebar__header {
@@ -455,7 +537,6 @@ onBeforeUnmount(() => {
 .admin--collapsed .nav-item {
   justify-content: center;
   padding: 0;
-  height: 50px;
 }
 
 .admin--collapsed .nav-item__icon {
@@ -508,64 +589,21 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-  /* 顶栏左侧内边距对齐正文（24px），面包屑不顶着侧栏 */
+  /* 顶栏左侧内边距对齐正文（24px） */
   padding-left: calc(var(--sidebar-width) + 24px);
   padding-right: 22px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border-soft);
-  box-shadow: var(--shadow-card);
+  background: var(--bg);
 }
 
-.global-chrome__context {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  font-size: 13px;
-}
-
-/* 真面包屑：可点击项 / 当前项 */
-.global-chrome__crumb-link {
-  border: none;
-  background: transparent;
-  padding: 2px 4px;
-  border-radius: var(--radius-sm);
-  color: var(--text-muted);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    color 0.15s ease,
-    background 0.15s ease;
-}
-
-.global-chrome__crumb-link:hover {
-  color: var(--brand);
-  background: var(--surface-sunken);
-}
-
-.global-chrome__crumb-current {
-  color: var(--text);
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.global-chrome__crumb {
-  flex-shrink: 0;
-  color: var(--text-muted);
-}
-
-.global-chrome__sep {
-  flex-shrink: 0;
-  color: var(--border);
-}
-
-.global-chrome__title {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--text);
-  font-weight: 700;
+.global-chrome::after {
+  content: "";
+  position: absolute;
+  right: 24px;
+  bottom: 0;
+  left: calc(var(--sidebar-width) + 24px);
+  height: 1px;
+  background: var(--border);
+  pointer-events: none;
 }
 
 .global-chrome__spacer {
@@ -573,11 +611,42 @@ onBeforeUnmount(() => {
   min-width: 12px;
 }
 
+.global-chrome__tabs {
+  display: flex;
+  align-items: stretch;
+  align-self: stretch;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 62vw;
+  overflow: hidden;
+}
+
+.global-chrome__tabs:empty {
+  display: none;
+}
+
+.global-chrome__actions {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.global-chrome__actions:empty {
+  display: none;
+}
+
+.global-chrome__actions :deep(.tabbar__actions--header) {
+  gap: 4px;
+  padding-left: 0;
+  border-left: 0;
+}
+
 .global-loading-bar {
   position: absolute;
+  top: -1px;
   left: var(--sidebar-width);
   right: 0;
-  bottom: -1px;
   height: 2px;
   overflow: hidden;
   pointer-events: none;
@@ -670,8 +739,9 @@ onBeforeUnmount(() => {
     padding-right: 14px;
   }
 
-  .global-chrome__context {
-    display: none;
+  .global-chrome::after {
+    right: 14px;
+    left: 14px;
   }
 
   .global-loading-bar {
@@ -680,7 +750,7 @@ onBeforeUnmount(() => {
 
   .admin__body {
     grid-column: 1;
-    padding: 16px 14px 20px;
+    padding: 16px 14px calc(84px + env(safe-area-inset-bottom));
   }
 }
 </style>
