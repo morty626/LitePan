@@ -329,9 +329,11 @@ func (s *Service) ApplyTask(ctx context.Context, taskID string) (map[string]any,
 		return nil, domain.Errorf(domain.CodeValidation, "当前没有可执行的计划，请先生成计划")
 	}
 	if rules.SettingBool(cfg["use_tmdb"], false) && !plan.RequiresTMDBMatch {
+		s.finishRun(taskID)
 		return nil, domain.Errorf(domain.CodeValidation, "当前计划未经 TMDB 强制匹配，请重新生成计划")
 	}
 	if plan.PolicyVersion != moplan.CurrentPolicyVersion {
+		s.finishRun(taskID)
 		return nil, domain.Errorf(domain.CodeValidation, "整理规则已更新，请重新生成计划")
 	}
 

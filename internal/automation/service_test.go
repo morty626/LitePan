@@ -874,7 +874,10 @@ type organizeTriggerFixture struct {
 }
 
 func (f organizeTriggerFixture) Build(_ context.Context, id string, _ *domain.MediaOrganizeTask, _, _ map[string]any, _ mediaorganize.PlannerHooks) (*mediaorganize.Plan, error) {
-	return &mediaorganize.Plan{TaskID: id, Actions: slices.Clone(f.actions), Skipped: f.skipped}, nil
+	return &mediaorganize.Plan{
+		TaskID: id, Actions: slices.Clone(f.actions), Skipped: f.skipped,
+		PolicyVersion: moplan.CurrentPolicyVersion, RequiresTMDBMatch: true,
+	}, nil
 }
 
 func (f organizeTriggerFixture) Apply(_ context.Context, plan *mediaorganize.Plan, _ string, _ int64, _, _ map[string]any, _ mediaorganize.ExecutorHooks) error {

@@ -48,6 +48,9 @@ func TestApplyRejectsPlanPredatingRequiredTMDBMatch(t *testing.T) {
 	if _, err := svc.ApplyTask(context.Background(), taskID); err == nil || !strings.Contains(err.Error(), "重新生成") {
 		t.Fatalf("旧计划中的编号可能来自文件名，应要求重新生成: %v", err)
 	}
+	if svc.IsRunning(taskID) {
+		t.Fatal("拒绝旧计划后应立即释放任务，允许重新生成")
+	}
 }
 
 func TestApplyRequiresNewPreviewForOldAdvertisementPolicy(t *testing.T) {
@@ -60,6 +63,9 @@ func TestApplyRequiresNewPreviewForOldAdvertisementPolicy(t *testing.T) {
 	}
 	if _, err := svc.ApplyTask(context.Background(), taskID); err == nil || !strings.Contains(err.Error(), "重新生成") {
 		t.Fatalf("expected stale policy rejection: %v", err)
+	}
+	if svc.IsRunning(taskID) {
+		t.Fatal("拒绝旧计划后应立即释放任务，允许重新生成")
 	}
 }
 
