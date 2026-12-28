@@ -2,6 +2,40 @@ package rules
 
 import "testing"
 
+func TestReleasePackageIdentity(t *testing.T) {
+	for _, name := range []string{"The.Odyssey.2026.USA.V2.BluRay.Remux", "The Odyssey 2026 USA V2 BluRay Remux"} {
+		dir := ParseDirName(name)
+		file := ParseFilenameStrict(name + ".mkv")
+		for _, p := range []ParsedMedia{dir, file} {
+			if p.Title != "The Odyssey" || p.Year == nil || *p.Year != 2026 {
+				t.Errorf("%q: title=%q year=%v", name, p.Title, p.Year)
+			}
+		}
+	}
+	for _, name := range []string{"Movie HDR10 x265.mkv", "1920x1080 BluRay.mkv"} {
+		if HasExplicitSeasonToken(name) {
+			t.Errorf("technical token counted as a season: %q", name)
+		}
+	}
+	if !HasExplicitSeasonToken("Show.2x03.mkv") {
+		t.Error("real season/episode was lost")
+	}
+}
+
+func TestReleaseAdvertisementsDoNotHideRealTitles(t *testing.T) {
+	const banner = "【更多资源请访问 www.example.com】"
+	for name, want := range map[string]bool{
+		banner + banner + ".mkv": true, "[www.example.com].MP4": true,
+		banner + "奥德赛.2026.mkv": false, banner + "01.mp4": false,
+		"[黑客社区].mkv": false, "短片.mp4": false,
+		"[www.example.com][黑客社区].mkv": false, "【更多资源请访问 example.xyz】.mp4": true,
+	} {
+		if IsReleaseAdvertisement(name) != want {
+			t.Errorf("advertisement %q: want %v", name, want)
+		}
+	}
+}
+
 func TestParseDirAndFileNames(t *testing.T) {
 	tests := []struct {
 		name      string

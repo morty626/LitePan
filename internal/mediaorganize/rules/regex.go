@@ -3,10 +3,14 @@ package rules
 import "regexp"
 
 var (
-	dottedYearRe      = regexp.MustCompile(`[.\s]((18|19|20)\d{2})[.\s]`)
-	identityYearRe    = regexp.MustCompile(`(?is)^\s*(.+?)\s*[\(（]\s*((18|19|20)\d{2})(?:[.\s,，、·/_-][^\)）]*)?[\)）]`)
-	dottedTitleYearRe = regexp.MustCompile(`(?is)^(.+?)[.\s]((18|19|20)\d{2})`)
-	yearOnlyTitleRe   = regexp.MustCompile(`^\s*(18|19|20)\d{2}\s*$`)
+	trailingEpisodeTagRe = regexp.MustCompile(`(?i)[\s._\p{Pd}]+S\d{1,3}E\d{1,4}[\s._\p{Pd}]*$`)
+	dottedYearRe         = regexp.MustCompile(`[.\s]((18|19|20)\d{2})[.\s]`)
+	identityYearRe       = regexp.MustCompile(`(?is)^\s*(.+?)\s*[\(（]\s*((18|19|20)\d{2})(?:[.\s,，、·/_-][^\)）]*)?[\)）]`)
+	dottedTitleYearRe    = regexp.MustCompile(`(?is)^(.+?)[.\s]((18|19|20)\d{2})`)
+	yearOnlyTitleRe      = regexp.MustCompile(`^\s*(18|19|20)\d{2}\s*$`)
+	releaseEditionYearRe = regexp.MustCompile(`(?i)^(.+?)[. _-]+((?:19|20)\d{2})[. _-]+(?:[A-Z]{2,3}[. _-]+)?V\d+[. _-]+(?:Blu[ .-]?Ray|REMUX|UHD|WEB[ .-]?DL)(?:\b|_)`)
+	// Only remove technical-only blocks; a real collection such as [第一季+第二季] survives.
+	releaseQualityBlockRe = regexp.MustCompile(`(?i)\b(?:HDR10|DD)[+＋]|[\[【](?:[\s./+＋、_-]|[中文英简繁双多国粤日韩语特效内封嵌外挂官方]*字幕|多音轨|国语|粤语|双版本|HDR(?:10)?|DV|杜比视界)+[\]】]`)
 
 	knownIDTagRe                = regexp.MustCompile(`(?i)[\{\[]\s*(?:tmdb|tmdbid|imdb|imdbid|tvdb|tvdbid|douban|doubanid|bangumi|anidb)\s*[=\-:]\s*[^\}\]]+[\}\]]`)
 	releaseSiteLeadingBracketRe = regexp.MustCompile(`(?is)^\s*[【\[][^】\]]*(?:发布|www\.|https?://|(?:\.com|\.net|\.org|\.cc|\.tv|\.me|\.io)\b|影视之家|高清影视|资源网|论坛|社区|家园|站点|网站)[^】\]]*[】\]]\s*`)
@@ -82,7 +86,7 @@ var (
 		regexp.MustCompile(`(?i)(?:第\s*` + numberPattern + `\s*[季部])\s*[Ee][Pp]?\s*` + numberPattern),
 		regexp.MustCompile(`(?i)(?:Season|Series)\s*` + numberPattern + `\s*(?:Episode|Ep|E)\s*` + numberPattern),
 		regexp.MustCompile(`(?i)[Ss]\s*` + numberPattern + `\s*[Ee]\s*` + numberPattern),
-		regexp.MustCompile(`(?i)` + numberPattern + `\s*[xX]\s*` + numberPattern),
+		regexp.MustCompile(`(?i)(?:^|[^a-z0-9])` + numberPattern + `\s*x\s*` + numberPattern + `(?:$|[^a-z0-9])`),
 	}
 	episodeOnlyPatterns = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)(?:第\s*` + numberPattern + `\s*[集话話回期])`),

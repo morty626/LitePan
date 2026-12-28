@@ -657,6 +657,11 @@ func TestIsCollectionContainerDirKeywords(t *testing.T) {
 		{"第1季+第2季", true},
 		{"电影/剧集", true},
 		{"season1+2", true},
+		{"奥德赛[中文字幕+特效字幕].The.Odyssey.2026.USA.V2.BluRay", false},
+		{"电影[HDR+杜比视界双版本]", false},
+		{"电影.HDR10+.Remux", false},
+		{"【站点 www.example.com】第一季+第二季[中英字幕]", true},
+		{"作品[第一季+第二季]", true},
 		// 只在结尾命中的新增关键字
 		{"漫威系列", true},
 		{"无间道系列", true},

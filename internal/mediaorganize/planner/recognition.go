@@ -29,7 +29,7 @@ func (p *Planner) deferForRecognition(
 	skipReason string,
 	fallbackMatch *tmdbMatchResult,
 ) bool {
-	if p.applyingAI || p.recognition == nil || !p.recognition.Available() {
+	if p.applyingAI || (p.useTMDB && !p.tmdbAvailable) || p.recognition == nil || !p.recognition.Available() {
 		return false
 	}
 	workIndex := len(p.deferred) + 1
@@ -232,7 +232,16 @@ func (p *Planner) planRecognizedGroup(group *deferredGroup, result recognition.W
 			}
 		}
 	}
-	return p.planGroupWithMatch(key, items, group.alignDefaults, nil, false)
+	var match *tmdbMatchResult
+	if p.useTMDB && p.tmdbAvailable {
+		// AI 给的是作品年份，只有源文件或目录的年份用于校验某一季。
+		verified, err := p.matchTMDBWithSeasonYear(key, items, group.key.yearPtr())
+		if err != nil {
+			return err
+		}
+		match = &verified
+	}
+	return p.planGroupWithMatch(key, items, group.alignDefaults, match, false)
 }
 
 func (p *Planner) resolveUnparsedEpisodes(

@@ -188,6 +188,12 @@ func TestPlanDoesNotFetchTVSeasonsWhenTMDBIsDisabledOrUnavailable(t *testing.T) 
 					break
 				}
 			}
+			if tt.useTMDB {
+				if len(plan.Actions) != 0 || len(plan.Skipped) != 1 {
+					t.Fatalf("TMDB 不可达时应保留原位: %+v", plan)
+				}
+				return
+			}
 			if fileAction == nil {
 				t.Fatalf("离线模式仍应生成文件整理动作，actions=%+v skipped=%+v", plan.Actions, plan.Skipped)
 			}
@@ -650,7 +656,7 @@ func TestTaggedTMDBIDSelectsMediaType(t *testing.T) {
 			movieErr: tmdb.ErrNotFound, tvErr: context.DeadlineExceeded, wantSkip: "请稍后重试",
 		},
 		{name: "显式指定电影", dir: taggedShow, file: "09.mkv", movie: movie, tv: show, mode: "movie", wantKind: "movie", wantName: "Claire Makes It Big"},
-		{name: "指定编号查不到时保留原编号", dir: taggedShow, file: "S01E09.mkv", tv: `{"id":304084,"name":"此刻的生活","first_air_date":"2026-12-03"}`, wantKind: "tv", wantName: "S01E09"},
+		{name: "指定编号与返回编号不一致时保留原位", dir: taggedShow, file: "S01E09.mkv", tv: `{"id":304084,"name":"此刻的生活","first_air_date":"2026-12-03"}`, wantSkip: "未匹配 TMDB"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fs := &mockFS{dirs: map[string][]domain.FileItem{
@@ -2184,7 +2190,7 @@ func TestMovePlanDeletesEmptyCategoryDirsAfterWholeAndFileMoves(t *testing.T) {
 }
 
 func TestMovePlanToleratesFetchTVSeasonsFailureForOrganizedTV(t *testing.T) {
-	checkOrganizedTVMove(t, &mockTMDB{
+	plan := organizedTVMovePlan(t, &mockTMDB{
 		lookupFn: func(id string) map[string]any {
 			if id == "281392" {
 				return map[string]any{"id": 281392, "name": "钢铁森林", "original_name": "钢铁森林", "first_air_date": "2026-01-01"}
@@ -2193,16 +2199,32 @@ func TestMovePlanToleratesFetchTVSeasonsFailureForOrganizedTV(t *testing.T) {
 		},
 		seasonsErr: errors.New("seasons api down"),
 	})
+	var fileAction *moplan.PlanAction
+	for i := range plan.Actions {
+		if plan.Actions[i].SourceID == "ep01" {
+			fileAction = &plan.Actions[i]
+			break
+		}
+	}
+	if fileAction == nil {
+		t.Fatalf("expected file move action, actions=%+v", plan.Actions)
+	}
+	if got := fmt.Sprint(fileAction.Metadata["tmdb_id"]); got != "281392" {
+		t.Fatalf("tmdb_id = %q, want 281392", got)
+	}
 }
 
-func TestMovePlanToleratesTMDBSearchFailureWhenOrganizedIDPreserved(t *testing.T) {
-	checkOrganizedTVMove(t, &mockTMDB{
+func TestMovePlanRequiresVerificationOfExistingTMDBID(t *testing.T) {
+	plan := organizedTVMovePlan(t, &mockTMDB{
 		lookupErr: errors.New("lookup down"),
 		searchErr: errors.New("search down"),
 	})
+	if len(plan.Actions) != 0 || len(plan.Skipped) != 1 || plan.Skipped[0]["reason"] != "未匹配 TMDB" {
+		t.Fatalf("旧 ID 无法查证时应跳过: %+v", plan)
+	}
 }
 
-func checkOrganizedTVMove(t *testing.T, tmdb *mockTMDB) {
+func organizedTVMovePlan(t *testing.T, tmdb *mockTMDB) *moplan.Plan {
 	t.Helper()
 	filename := "钢铁森林 (2026) S01E01 [2160p H.265 DDP 5.1].mkv"
 	fs := &mockFS{dirs: map[string][]domain.FileItem{
@@ -2238,19 +2260,7 @@ func checkOrganizedTVMove(t *testing.T, tmdb *mockTMDB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var fileAction *moplan.PlanAction
-	for i := range plan.Actions {
-		if plan.Actions[i].SourceID == "ep01" {
-			fileAction = &plan.Actions[i]
-			break
-		}
-	}
-	if fileAction == nil {
-		t.Fatalf("expected file move action, actions=%+v", plan.Actions)
-	}
-	if got := fmt.Sprint(fileAction.Metadata["tmdb_id"]); got != "281392" {
-		t.Fatalf("tmdb_id = %q, want 281392", got)
-	}
+	return plan
 }
 
 func TestDirSeasonFallbackFromDirName(t *testing.T) {

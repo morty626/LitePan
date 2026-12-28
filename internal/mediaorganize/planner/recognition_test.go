@@ -373,23 +373,38 @@ func TestPlannerFallsBackWhenAIFails(t *testing.T) {
 	}
 }
 
-func TestPlannerRestoresOriginalTMDBMissWhenAIFails(t *testing.T) {
+func TestPlannerKeepsOdysseyInPlaceWithoutTMDBMatch(t *testing.T) {
 	fs := &mockFS{dirs: map[string][]domain.FileItem{
-		"root": {{ID: "f1", Name: "Unknowable.Movie.2020.mkv", Size: 1024}},
+		"root": {{ID: "pack", Name: "奥德赛[中文字幕+特效字幕].The.Odyssey.2026.USA.V2", IsDir: true}},
+		"pack": {{ID: "film", Name: "The Odyssey 2026 USA V2 BluRay Remux UHD HDR10 2160p DTS-HDMA5.1-DreamHD.mkv"}},
 	}}
-	enhancer := &recognitionStub{err: errors.New("mock timeout")}
-	p := newTestPlanner(fs, &mockTMDB{searchFn: func(string, *int) []map[string]any { return nil }}, "root")
-	p.SetRecognitionEnhancer(enhancer)
-	plan, err := p.Build()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if enhancer.calls != 1 || len(plan.Actions) == 0 {
-		t.Fatalf("AI 失败后应恢复原有无 TMDB 计划: calls=%d actions=%+v skipped=%+v", enhancer.calls, plan.Actions, plan.Skipped)
-	}
-	for _, action := range plan.Actions {
-		if action.Metadata["recognition_source"] == "ai" {
-			t.Fatalf("AI 失败后不应标记 AI 介入: %+v", action)
-		}
+	for _, tt := range []struct {
+		name string
+		ai   *recognitionStub
+	}{
+		{"AI disabled", nil},
+		{"AI failed", &recognitionStub{err: errors.New("模型返回格式不正确")}},
+		{"AI title still misses TMDB", &recognitionStub{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := planner.New(context.Background(), fs, 1, planner.TaskConfig{
+				TargetDirectoryID: "root", TargetRootID: "library", ActionType: "move", MediaType: "auto", UseTMDB: true, RenameMarker: "tmdb", Recursive: true,
+			}, planner.Settings{"mo_tmdb_api_key": "test", "mo_tmdb_request_interval_ms": 1}, "odyssey", &mockTMDB{}, nil, nil, nil)
+			if tt.ai != nil {
+				p.SetRecognitionEnhancer(tt.ai)
+			}
+			plan, err := p.Build()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.ai != nil && tt.ai.calls != 1 {
+				t.Fatalf("AI calls = %d", tt.ai.calls)
+			}
+			needs, _ := plan.Diagnostics["needs_match"].([]map[string]any)
+			if !plan.RequiresTMDBMatch || len(plan.Actions) != 0 || len(needs) != 1 || len(plan.Skipped) != 1 ||
+				plan.Skipped[0]["file_id"] != "film" || plan.Skipped[0]["reason"] != "未匹配 TMDB" {
+				t.Fatalf("未验证的作品应留在原位并允许手动匹配: %+v", plan)
+			}
+		})
 	}
 }

@@ -67,7 +67,7 @@ func seasonInfoStart(name string) int {
 	return best
 }
 
-var explicitSeasonTokenRe = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:s\d{1,3}e\d{1,4}|\d{1,3}\s*x\s*\d{1,4}|season\s*\d{1,3})|第\s*(?:\d{1,3}|[零〇一二两三四五六七八九十百]+)\s*季`)
+var explicitSeasonTokenRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:s\d{1,3}e\d{1,4}|\d{1,3}\s*x\s*\d{1,4}|season\s*\d{1,3})(?:$|[^0-9])|第\s*(?:\d{1,3}|[零〇一二两三四五六七八九十百]+)\s*季`)
 
 // HasExplicitSeasonToken 判断名称里是否带显式季号（优先于解析默认 Season=1）。
 func HasExplicitSeasonToken(name string) bool {
@@ -192,7 +192,7 @@ func isCollectionContainerDir(name string) bool {
 	if LooksLikeSceneMovieRelease(raw) {
 		return false
 	}
-	if collectionContainerHintRe.MatchString(raw) {
+	if collectionContainerHintRe.MatchString(releaseQualityBlockRe.ReplaceAllString(StripReleaseSitePrefix(raw), " ")) {
 		return true
 	}
 	// 形如「一季」「2季」「前3季」的纯季名目录只是季范围容器，不是作品名。

@@ -511,19 +511,19 @@ func TestTVRootMetadataFollowsPlannedTVMove(t *testing.T) {
 		t.Fatal(err)
 	}
 	targetID := ""
-	wholeAttempt := false
+	var workDirKind string
 	for _, action := range plan.Actions {
 		if action.Metadata["is_work_dir"] == true {
 			targetID = action.ResolvedID
-			wholeAttempt = action.Kind == moplan.ActionKindMoveAndRenameDir
+			workDirKind = action.Kind
 			break
 		}
 	}
 	if targetID == "" {
 		t.Fatalf("未找到作品目录动作：%+v", plan.Actions)
 	}
-	if !wholeAttempt {
-		t.Fatalf("该场景应让作品目录动作走整目录优化再回退：%+v", plan.Actions)
+	if workDirKind != moplan.ActionKindEnsureDir || targetID == "show" {
+		t.Fatalf("含子目录和跨季散集的作品应直接建立目标目录，不能整搬：%+v", plan.Actions)
 	}
 	got := map[string]bool{}
 	for _, item := range fs.dirs[targetID] {
@@ -1055,6 +1055,24 @@ func TestExecMoveAndRenameDirWholeMove(t *testing.T) {
 type flakyMoveFS struct {
 	mockExecFS
 	failMove bool
+}
+
+func TestVerifiedMovieCannotCarryUnmatchedSubdirectory(t *testing.T) {
+	fs := &mockExecFS{dirs: map[string][]domain.FileItem{
+		"root":  {{ID: "src", Name: "电影包", IsDir: true}, {ID: "target", Name: "电影库", IsDir: true}},
+		"src":   {{ID: "movie", Name: "电影.mkv"}, {ID: "extra", Name: "其他", IsDir: true}},
+		"extra": {{ID: "unknown", Name: "未识别.mkv"}},
+	}}
+	plan := &moplan.Plan{RequiresTMDBMatch: true, Actions: []moplan.PlanAction{
+		{ID: "work", Kind: moplan.ActionKindMoveAndRenameDir, SourceID: "src", SourceParentID: "root", SourceName: "电影包", TargetParentID: "target", TargetName: "电影 (2026) {tmdb-123}", Metadata: map[string]any{"promoted_from_tv_tree": true}},
+		{ID: "file", Kind: moplan.ActionKindRelocate, SourceID: "movie", SourceName: "电影.mkv", SourceParentID: "src", TargetParentID: "ref:work", TargetName: "电影.mkv", Metadata: map[string]any{"tmdb_id": "123"}},
+	}}
+	if _, err := executor.New(context.Background(), fs, plan, 1, false, nil, nil).Apply(); err != nil {
+		t.Fatal(err)
+	}
+	if len(fs.dirs["src"]) != 1 || fs.dirs["src"][0].ID != "extra" || fs.dirs["extra"][0].ID != "unknown" || plan.Actions[1].Status != "done" {
+		t.Fatalf("匹配文件应单独移出，未匹配子树留在原位: %+v %+v", fs.dirs, plan.Actions)
+	}
 }
 
 func (m *flakyMoveFS) MoveFiles(ctx context.Context, accountID int64, fileIDs []string, targetParentID, sourceParentID string) error {

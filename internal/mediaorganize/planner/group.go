@@ -33,6 +33,29 @@ type batchEntry struct {
 	standaloneMovieDirID string
 }
 
+// 目录只有在其媒体文件和子目录均由本组覆盖时，才适合随作品改名或搬走。
+func (p *Planner) coveredDirectories(items []batchEntry) map[string]bool {
+	covered := map[string]bool{}
+	members := map[string]int{}
+	for _, entry := range items {
+		for dir := entry.sourceDirID; dir != ""; dir = p.scannedDirParents[dir] {
+			// 快捷整理允许改名所选作品本身，但不向上处理它的父目录。
+			if dir == p.parentID && p.cfg.SourceParentID == "" {
+				break
+			}
+			members[dir]++
+			if members[dir] != p.dirMemberCount[dir] {
+				break
+			}
+			covered[dir] = true
+			if dir == p.parentID {
+				break
+			}
+		}
+	}
+	return covered
+}
+
 func (p *Planner) planBatch(entries []batchEntry, label string) error {
 	if len(entries) == 0 {
 		return nil
@@ -117,18 +140,24 @@ type bucketKey struct {
 func (p *Planner) groupEntries(entries []batchEntry, resolveTMDBType bool) (map[groupKey][]batchEntry, []pendingSkip) {
 	groups := map[groupKey][]batchEntry{}
 	pending := make([]pendingSkip, 0)
-	scanEntries := make([]rules.ScanEntry, len(entries))
-	for i, e := range entries {
-		scanEntries[i] = rules.ScanEntry{FileName: e.item.Name, Ancestors: e.ancestors}
+	media := make([]batchEntry, 0, len(entries))
+	scanEntries := make([]rules.ScanEntry, 0, len(entries))
+	for _, e := range entries {
+		if rules.IsReleaseAdvertisement(e.item.Name) {
+			pending = append(pending, pendingSkip{item: e.item, reason: rules.ReleaseAdvertisementSkip})
+			continue
+		}
+		media = append(media, e)
+		scanEntries = append(scanEntries, rules.ScanEntry{FileName: e.item.Name, Ancestors: e.ancestors})
 	}
 	layout := rules.AnalyzeTVTreeLayout(scanEntries)
 	rangeLayouts := rules.AnalyzeEpisodeRangeLayouts(scanEntries)
 	var bareNumberedTVDirs map[string]bool
 	if p.taskMediaType == "auto" {
-		bareNumberedTVDirs = analyzeBareNumberedTVDirs(entries)
+		bareNumberedTVDirs = analyzeBareNumberedTVDirs(media)
 	}
 
-	for _, entry := range entries {
+	for _, entry := range media {
 		if err := p.checkStop(); err != nil {
 			return groups, pending
 		}
